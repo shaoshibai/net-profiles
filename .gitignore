@@ -1,0 +1,17 @@
+# 默认拦截所有非白名单的配置文件，严防含节点密钥的导出成品误提交
+*.yaml
+*.yml
+*.conf
+!.github/workflows/*.yml
+!source/security-source.yaml
+!modules/egern/security-base.yaml
+!modules/mihomo/security-override.yaml
+
+# 忽略本地导出目录、备份与系统文件
+exported/
+local/
+private/
+*secret*
+*subscription*
+*.bak
+.DS_Store
