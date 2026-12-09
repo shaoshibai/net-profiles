@@ -1,0 +1,185 @@
+# 安全底座单一数据源（修改此文件并 Push，GitHub Actions 将自动重新生成 6 份底座并同步 tower-main.ini）
+
+options:
+  # Surge 模块默认开启 APNs 接管；若需频繁开 iPhone 个人热点，改为 false
+  surge_include_all_networks: true
+  surge_include_apns: true
+  # 弱网默认关闭 Shadowrocket HTTP/3 DoH（防大陆蜂窝网络 UDP QoS 导致 DNS 握手假死）
+  shadowrocket_no_h3: true
+
+dns:
+  bootstrap:
+    - "223.5.5.5"
+    - "119.29.29.29"
+  # DoH + DoT 双协议并行竞速：弱网 H2 连接池假死时由 DoT 接管；企业网封 853 时由 DoH 无感兜底
+  cn_doh:
+    - "https://223.5.5.5/dns-query"
+    - "https://1.12.12.12/dns-query"
+    - "tls://223.5.5.5"
+  proxy_doh:
+    - "https://1.1.1.1/dns-query"
+    - "https://8.8.8.8/dns-query"
+    - "tls://1.1.1.1"
+  proxy_nameservers:
+    - "https://223.5.5.5/dns-query"
+    - "https://1.12.12.12/dns-query"
+    - "tls://223.5.5.5"
+  egern_domestic_ruleset: "https://ruleset.skk.moe/Clash/non_ip/domestic.txt"
+  mihomo_geosite_cn: "geosite:cn,apple-cn,microsoft@cn,steam@cn"
+
+# 局域网与本地网络段（含 CGNAT / Tailscale 100.64.0.0/10）
+lan_cidrs:
+  - "192.168.0.0/16"
+  - "10.0.0.0/8"
+  - "172.16.0.0/12"
+  - "100.64.0.0/10"
+
+lan_domains:
+  - "*.lan"
+  - "*.local"
+  - "*.internal"
+  - "*.home.arpa"
+
+# 公共 Wi-Fi 联网认证页（强制走系统 DNS + 绕过代理 + 真实 IP）
+captive_domains:
+  - "captive.apple.com"
+  - "connectivitycheck.gstatic.com"
+
+# 三大运营商本机号码一键登录（强制走系统 DNS + 绕过代理 + 真实 IP）
+carrier_auth_domains:
+  - "*.cmpassport.com"
+  - "*.id6.me"
+  - "*.wostore.cn"
+
+# 国内银行、云闪付、12306 与政务（强制绕过代理 + 真实 IP + 国内加密 DNS，并同步至 tower-main.ini）
+bank_gov_domains:
+  - "*.ccb.com"
+  - "*.abcchina.com"
+  - "*.abcchina.com.cn"
+  - "*.icbc.com.cn"
+  - "*.cmbchina.com"
+  - "*.boc.cn"
+  - "*.95516.com"
+  - "*.bankcomm.com"
+  - "*.psbc.com"
+  - "*.pingan.com"
+  - "*.citicbank.com"
+  - "*.cib.com.cn"
+  - "*.spdb.com.cn"
+  - "*.12306.cn"
+  - "*.gov.cn"
+
+# 国内 AI、网盘与易触发 GeoDNS/IP 属地漂移的非 .cn 域名（仅同步国内加密 DNS 与直连，不进入 skip-proxy）
+# 注：刻意不包含 bilibili.com / douyin.com，保留 tower-main.ini 中「📺 国内媒体」的手动解锁能力
+cn_extra_direct_domains:
+  # 国内 AI 平台
+  - "*.deepseek.com"
+  - "*.doubao.com"
+  - "*.coze.cn"
+  - "*.kimi.com"
+  - "*.moonshot.cn"
+  - "*.tongyi.com"
+  - "*.qianwen.com"
+  - "*.bigmodel.cn"
+  - "*.chatglm.cn"
+  - "*.zhipuai.cn"
+  - "*.minimax.chat"
+  - "*.hailuoai.com"
+  # 国内主流网盘（防误走代理烧流量或提示地区受限）
+  - "*.alipan.com"
+  - "*.aliyundrive.com"
+  - "*.quark.cn"
+  - "*.123pan.com"
+  - "*.123pan.cn"
+  - "*.115.com"
+  - "*.115cdn.net"
+  - "*.baidupcs.com"
+  # 高频防 GeoDNS 错配与防海外 IP 属地主站
+  - "*.xiaohongshu.com"
+  - "*.xhscdn.com"
+  - "*.weibo.com"
+  - "*.zhihu.com"
+  - "*.meituan.com"
+  - "*.dianping.com"
+  - "*.amap.com"
+  - "*.didiglobal.com"
+  - "*.xiaojukeji.com"
+
+# 苹果 / 微软 / Steam 国内直连 CDN 专用 DNS 白名单（用于 Egern 零内存保本地 CDN 解析）
+cn_cdn_direct_domains:
+  - "*.apple.com"
+  - "*.icloud.com"
+  - "*.icloud-content.com"
+  - "*.apple-cloudkit.com"
+  - "*.mzstatic.com"
+  - "*.aaplimg.com"
+  - "*.cdn-apple.com"
+  - "*.windowsupdate.com"
+  - "*.msedge.net"
+  - "*.sfx.ms"
+  - "*.steamcontent.com"
+  - "*.steamserver.net"
+  - "*.dl.steam.clngaa.com"
+  - "*.dl.steam.ksyna.com"
+
+# 系统校时、微软联网探测与本地登录（真实 IP + 国内加密 DNS，不绕道海外）
+system_probe_and_time_domains:
+  - "localhost.ptlogin2.qq.com"
+  - "*.msftconnecttest.com"
+  - "*.msftncsi.com"
+  - "time.*.com"
+  - "time.*.gov"
+  - "time.*.apple.com"
+  - "ntp.*.com"
+  - "*.ntp.org.cn"
+  - "pool.ntp.org"
+
+# 仅放行国内语音 STUN（严禁写泛 stun.* 防止污染海外通话）
+domestic_stun_domains:
+  - "stun.qq.com"
+  - "stun.weixin.qq.com"
+
+# 桌面端 Mihomo TUN 大流量旁路（用于生成 desktop-override.js，防直播/下载/局域网传文件经过 TUN 引发抖动）
+desktop_tun_bypass:
+  # 防 Windows SMHNR DNS 泄露；若与公司专用 VPN 或 WSL2 冲突，可改为 false
+  strict_route: true
+  route_exclude_cidrs:
+    - "10.0.0.0/8"
+    - "100.64.0.0/10"
+    - "127.0.0.0/8"
+    - "169.254.0.0/16"
+    - "172.16.0.0/12"
+    - "192.168.0.0/16"
+    - "224.0.0.0/4"
+    - "255.255.255.255/32"
+  # 高吞吐或局域网桌面进程直接走物理直连（前置写入 rules 顶部，不覆盖主配置规则）
+  direct_processes:
+    - "obs64.exe"
+    - "OBS"
+    - "直播伴侣.exe"
+    - "localsend_app.exe"
+    - "LocalSend"
+    - "BaiduNetdisk.exe"
+    - "aDrive.exe"
+    - "QuarkCloudDrive.exe"
+    - "Thunder.exe"
+    - "qbittorrent.exe"
+    - "aria2c.exe"
+    - "aria2c"
+
+# Shadowrocket TUN 排除路由
+shadowrocket_tun_excluded_routes:
+  - "10.0.0.0/8"
+  - "100.64.0.0/10"
+  - "127.0.0.0/8"
+  - "169.254.0.0/16"
+  - "172.16.0.0/12"
+  - "192.0.0.0/24"
+  - "192.0.2.0/24"
+  - "192.88.99.0/24"
+  - "192.168.0.0/16"
+  - "198.51.100.0/24"
+  - "203.0.113.0/24"
+  - "224.0.0.0/4"
+  - "255.255.255.255/32"
+  - "239.255.255.250/32"
