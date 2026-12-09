@@ -1,0 +1,248 @@
+# Auto-generated from source/security-source.yaml. DO NOT EDIT DIRECTLY.
+ipv6: false
+tcp-concurrent: true
+keep-alive-idle: 15
+keep-alive-interval: 15
+
+dns:
+  enable: true
+  cache-algorithm: arc
+  prefer-h3: false
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  respect-rules: true
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  proxy-server-nameserver:
+    - https://223.5.5.5/dns-query
+    - https://1.12.12.12/dns-query
+    - tls://223.5.5.5
+  direct-nameserver:
+    - https://223.5.5.5/dns-query
+    - https://1.12.12.12/dns-query
+    - tls://223.5.5.5
+  direct-nameserver-follow-policy: true
+  nameserver:
+    - https://1.1.1.1/dns-query
+    - https://8.8.8.8/dns-query
+    - tls://1.1.1.1
+  nameserver-policy:
+    "captive.apple.com": system
+    "connectivitycheck.gstatic.com": system
+    "+.cmpassport.com": system
+    "+.id6.me": system
+    "+.wostore.cn": system
+    "+.lan": system
+    "+.local": system
+    "+.internal": system
+    "+.home.arpa": system
+    "geosite:cn,apple-cn,microsoft@cn,steam@cn":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.cn":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "stun.qq.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "stun.weixin.qq.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "localhost.ptlogin2.qq.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.msftconnecttest.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.msftncsi.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "time.*.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "time.*.gov":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "time.*.apple.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "ntp.*.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.ntp.org.cn":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "pool.ntp.org":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.ccb.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.abcchina.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.cmbchina.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.95516.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.bankcomm.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.psbc.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.pingan.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.citicbank.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.deepseek.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.doubao.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.kimi.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.tongyi.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.qianwen.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.minimax.chat":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.hailuoai.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.alipan.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.aliyundrive.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.123pan.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.115.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.115cdn.net":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.baidupcs.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.xiaohongshu.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.xhscdn.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.weibo.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.zhihu.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.meituan.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.dianping.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.amap.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.didiglobal.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.xiaojukeji.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+  fake-ip-filter:
+    - "*.lan"
+    - "*.local"
+    - "*.internal"
+    - "*.home.arpa"
+    - "*.ccb.com"
+    - "*.abcchina.com"
+    - "*.abcchina.com.cn"
+    - "*.icbc.com.cn"
+    - "*.cmbchina.com"
+    - "*.boc.cn"
+    - "*.95516.com"
+    - "*.bankcomm.com"
+    - "*.psbc.com"
+    - "*.pingan.com"
+    - "*.citicbank.com"
+    - "*.cib.com.cn"
+    - "*.spdb.com.cn"
+    - "*.12306.cn"
+    - "*.gov.cn"
+    - "*.cmpassport.com"
+    - "*.id6.me"
+    - "*.wostore.cn"
+    - "captive.apple.com"
+    - "connectivitycheck.gstatic.com"
+    - "localhost.ptlogin2.qq.com"
+    - "*.msftconnecttest.com"
+    - "*.msftncsi.com"
+    - "time.*.com"
+    - "time.*.gov"
+    - "time.*.apple.com"
+    - "ntp.*.com"
+    - "*.ntp.org.cn"
+    - "pool.ntp.org"
+    - "stun.qq.com"
+    - "stun.weixin.qq.com"
