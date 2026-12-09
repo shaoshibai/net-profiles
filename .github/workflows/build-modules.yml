@@ -1,0 +1,82 @@
+name: Build Client Security Modules & Sync Tower INI
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "source/security-source.yaml"
+      - "scripts/build_modules.py"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pyyaml
+
+      - name: Generate modules and sync tower-main.ini
+        run: python3 scripts/build_modules.py
+
+      - name: Validate YAML, Tower INI and Desktop JS override
+        run: |
+          python3 -c "
+          import yaml
+          from pathlib import Path
+
+          for f in [
+              'modules/egern/security-base.yaml',
+              'modules/mihomo/security-override.yaml',
+              'modules/stash/security-base.stoverride',
+          ]:
+              with open(f, 'r', encoding='utf-8') as fh:
+                  yaml.safe_load(fh)
+              print('YAML valid:', f)
+
+          ini = Path('subconverter/tower-main.ini').read_text(encoding='utf-8')
+          assert '; >>> AUTO-SYNC:BANK-AND-CARRIER:START <<<' in ini
+          assert '; >>> AUTO-SYNC:BANK-AND-CARRIER:END <<<' in ini
+          assert 'ruleset=🎯 全球直连,[]DOMAIN-SUFFIX,cmpassport.com' in ini
+          assert 'ruleset=🎯 全球直连,[]DOMAIN-SUFFIX,deepseek.com' in ini
+          print('Tower INI valid: subconverter/tower-main.ini')
+          "
+          node -e '
+            const fs = require("fs");
+            const vm = require("vm");
+            const code = fs.readFileSync("modules/mihomo/desktop-override.js", "utf8");
+            const ctx = {};
+            vm.createContext(ctx);
+            vm.runInContext(code, ctx);
+            const out = ctx.main({ rules: ["MATCH,DIRECT"] });
+            if (!out.dns || !out.dns.enable) throw new Error("DNS missing");
+            if (!out.dns["nameserver-policy"]["+.cn"]) throw new Error("+.cn policy missing");
+            if (!out.tun || !out.tun["route-exclude-address"].includes("192.168.0.0/16")) {
+              throw new Error("TUN exclude missing");
+            }
+            if (!out.rules[0].startsWith("PROCESS-NAME,")) throw new Error("Process bypass missing");
+            console.log("JS override valid: modules/mihomo/desktop-override.js (" + out.rules.length + " rules)");
+          '
+
+      - name: Commit and push generated files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add modules/ subconverter/tower-main.ini
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "chore(sync): auto-update 6 modules and tower-main.ini [skip ci]"
+            git push
+          fi
