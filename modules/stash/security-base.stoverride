@@ -22,6 +22,22 @@ dns:
     "+.cmpassport.com": system
     "+.id6.me": system
     "+.wostore.cn": system
+    "+.douyin.com": system
+    "+.douyincdn.com": system
+    "+.douyinpic.com": system
+    "+.douyinstatic.com": system
+    "+.douyinvod.com": system
+    "+.douyinec.com": system
+    "+.jinritemai.com": system
+    "+.ecombdapi.com": system
+    "+.zijieapi.com": system
+    "+.snssdk.com": system
+    "+.amemv.com": system
+    "+.pstatp.com": system
+    "+.byteimg.com": system
+    "+.bytegecko.com": system
+    "+.bytegoofy.com": system
+    "+.bytedance.com": system
     "+.lan": system
     "+.local": system
     "+.internal": system
@@ -49,6 +65,22 @@ dns:
     - "*.cmpassport.com"
     - "*.id6.me"
     - "*.wostore.cn"
+    - "*.douyin.com"
+    - "*.douyincdn.com"
+    - "*.douyinpic.com"
+    - "*.douyinstatic.com"
+    - "*.douyinvod.com"
+    - "*.douyinec.com"
+    - "*.jinritemai.com"
+    - "*.ecombdapi.com"
+    - "*.zijieapi.com"
+    - "*.snssdk.com"
+    - "*.amemv.com"
+    - "*.pstatp.com"
+    - "*.byteimg.com"
+    - "*.bytegecko.com"
+    - "*.bytegoofy.com"
+    - "*.bytedance.com"
     - "captive.apple.com"
     - "connectivitycheck.gstatic.com"
     - "localhost.ptlogin2.qq.com"

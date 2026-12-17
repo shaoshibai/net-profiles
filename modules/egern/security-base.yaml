@@ -22,6 +22,22 @@ bypass_tunnel_proxy:
   - "*.cmpassport.com"
   - "*.id6.me"
   - "*.wostore.cn"
+  - "*.douyin.com"
+  - "*.douyincdn.com"
+  - "*.douyinpic.com"
+  - "*.douyinstatic.com"
+  - "*.douyinvod.com"
+  - "*.douyinec.com"
+  - "*.jinritemai.com"
+  - "*.ecombdapi.com"
+  - "*.zijieapi.com"
+  - "*.snssdk.com"
+  - "*.amemv.com"
+  - "*.pstatp.com"
+  - "*.byteimg.com"
+  - "*.bytegecko.com"
+  - "*.bytegoofy.com"
+  - "*.bytedance.com"
 
 real_ip_domains:
   - "*.lan"
@@ -46,6 +62,22 @@ real_ip_domains:
   - "*.cmpassport.com"
   - "*.id6.me"
   - "*.wostore.cn"
+  - "*.douyin.com"
+  - "*.douyincdn.com"
+  - "*.douyinpic.com"
+  - "*.douyinstatic.com"
+  - "*.douyinvod.com"
+  - "*.douyinec.com"
+  - "*.jinritemai.com"
+  - "*.ecombdapi.com"
+  - "*.zijieapi.com"
+  - "*.snssdk.com"
+  - "*.amemv.com"
+  - "*.pstatp.com"
+  - "*.byteimg.com"
+  - "*.bytegecko.com"
+  - "*.bytegoofy.com"
+  - "*.bytedance.com"
   - "captive.apple.com"
   - "connectivitycheck.gstatic.com"
   - "localhost.ptlogin2.qq.com"
@@ -93,6 +125,54 @@ dns:
         value: system
     - domain_wildcard:
         match: "*.wostore.cn"
+        value: system
+    - domain_wildcard:
+        match: "*.douyin.com"
+        value: system
+    - domain_wildcard:
+        match: "*.douyincdn.com"
+        value: system
+    - domain_wildcard:
+        match: "*.douyinpic.com"
+        value: system
+    - domain_wildcard:
+        match: "*.douyinstatic.com"
+        value: system
+    - domain_wildcard:
+        match: "*.douyinvod.com"
+        value: system
+    - domain_wildcard:
+        match: "*.douyinec.com"
+        value: system
+    - domain_wildcard:
+        match: "*.jinritemai.com"
+        value: system
+    - domain_wildcard:
+        match: "*.ecombdapi.com"
+        value: system
+    - domain_wildcard:
+        match: "*.zijieapi.com"
+        value: system
+    - domain_wildcard:
+        match: "*.snssdk.com"
+        value: system
+    - domain_wildcard:
+        match: "*.amemv.com"
+        value: system
+    - domain_wildcard:
+        match: "*.pstatp.com"
+        value: system
+    - domain_wildcard:
+        match: "*.byteimg.com"
+        value: system
+    - domain_wildcard:
+        match: "*.bytegecko.com"
+        value: system
+    - domain_wildcard:
+        match: "*.bytegoofy.com"
+        value: system
+    - domain_wildcard:
+        match: "*.bytedance.com"
         value: system
     - domain_wildcard:
         match: "*.lan"
