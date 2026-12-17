@@ -51,6 +51,23 @@ carrier_auth_domains:
   - "*.id6.me"
   - "*.wostore.cn"
 
+  # 抖音直播与小黄车电商（真实 IP + 绕过代理 + 系统本地 DNS）
+  - "*.douyin.com"
+  - "*.douyincdn.com"
+  - "*.douyinpic.com"
+  - "*.douyinstatic.com"
+  - "*.douyinvod.com"
+  - "*.douyinec.com"
+  - "*.jinritemai.com"
+  - "*.ecombdapi.com"
+  - "*.zijieapi.com"
+  - "*.snssdk.com"
+  - "*.amemv.com"
+  - "*.pstatp.com"
+  - "*.byteimg.com"
+  - "*.bytegecko.com"
+  - "*.bytegoofy.com"
+  - "*.bytedance.com"
 # 国内银行、云闪付、12306 与政务（强制绕过代理 + 真实 IP + 国内加密 DNS，并同步至 tower-main.ini）
 bank_gov_domains:
   - "*.ccb.com"
