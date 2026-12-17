@@ -34,22 +34,6 @@ dns:
     "+.cmpassport.com": system
     "+.id6.me": system
     "+.wostore.cn": system
-    "+.douyin.com": system
-    "+.douyincdn.com": system
-    "+.douyinpic.com": system
-    "+.douyinstatic.com": system
-    "+.douyinvod.com": system
-    "+.douyinec.com": system
-    "+.jinritemai.com": system
-    "+.ecombdapi.com": system
-    "+.zijieapi.com": system
-    "+.snssdk.com": system
-    "+.amemv.com": system
-    "+.pstatp.com": system
-    "+.byteimg.com": system
-    "+.bytegecko.com": system
-    "+.bytegoofy.com": system
-    "+.bytedance.com": system
     "+.lan": system
     "+.local": system
     "+.internal": system
@@ -226,6 +210,86 @@ dns:
       - https://223.5.5.5/dns-query
       - https://1.12.12.12/dns-query
       - tls://223.5.5.5
+    "+.douyin.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.douyincdn.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.douyinpic.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.douyinstatic.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.douyinvod.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.douyinec.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.jinritemai.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.ecombdapi.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.ecombdimg.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.ecombdstatic.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.zijieapi.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.snssdk.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.amemv.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.pstatp.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.byteimg.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.bytegecko.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.bytegoofy.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.bytedance.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.qishui.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
+    "+.ndcpp.com":
+      - https://223.5.5.5/dns-query
+      - https://1.12.12.12/dns-query
+      - tls://223.5.5.5
   fake-ip-filter:
     - "*.lan"
     - "*.local"
@@ -249,22 +313,6 @@ dns:
     - "*.cmpassport.com"
     - "*.id6.me"
     - "*.wostore.cn"
-    - "*.douyin.com"
-    - "*.douyincdn.com"
-    - "*.douyinpic.com"
-    - "*.douyinstatic.com"
-    - "*.douyinvod.com"
-    - "*.douyinec.com"
-    - "*.jinritemai.com"
-    - "*.ecombdapi.com"
-    - "*.zijieapi.com"
-    - "*.snssdk.com"
-    - "*.amemv.com"
-    - "*.pstatp.com"
-    - "*.byteimg.com"
-    - "*.bytegecko.com"
-    - "*.bytegoofy.com"
-    - "*.bytedance.com"
     - "captive.apple.com"
     - "connectivitycheck.gstatic.com"
     - "localhost.ptlogin2.qq.com"
