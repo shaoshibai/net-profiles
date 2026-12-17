@@ -51,23 +51,6 @@ carrier_auth_domains:
   - "*.id6.me"
   - "*.wostore.cn"
 
-  # 抖音直播与小黄车电商（真实 IP + 绕过代理 + 系统本地 DNS）
-  - "*.douyin.com"
-  - "*.douyincdn.com"
-  - "*.douyinpic.com"
-  - "*.douyinstatic.com"
-  - "*.douyinvod.com"
-  - "*.douyinec.com"
-  - "*.jinritemai.com"
-  - "*.ecombdapi.com"
-  - "*.zijieapi.com"
-  - "*.snssdk.com"
-  - "*.amemv.com"
-  - "*.pstatp.com"
-  - "*.byteimg.com"
-  - "*.bytegecko.com"
-  - "*.bytegoofy.com"
-  - "*.bytedance.com"
 # 国内银行、云闪付、12306 与政务（强制绕过代理 + 真实 IP + 国内加密 DNS，并同步至 tower-main.ini）
 bank_gov_domains:
   - "*.ccb.com"
@@ -121,7 +104,27 @@ cn_extra_direct_domains:
   - "*.amap.com"
   - "*.didiglobal.com"
   - "*.xiaojukeji.com"
-
+  # 抖音直播与小黄车电商生态（同步写入 cn_doh 与 tower-main.ini 直连分流）
+  - "*.douyin.com"
+  - "*.douyincdn.com"
+  - "*.douyinpic.com"
+  - "*.douyinstatic.com"
+  - "*.douyinvod.com"
+  - "*.douyinec.com"
+  - "*.jinritemai.com"
+  - "*.ecombdapi.com"
+  - "*.ecombdimg.com"
+  - "*.ecombdstatic.com"
+  - "*.zijieapi.com"
+  - "*.snssdk.com"
+  - "*.amemv.com"
+  - "*.pstatp.com"
+  - "*.byteimg.com"
+  - "*.bytegecko.com"
+  - "*.bytegoofy.com"
+  - "*.bytedance.com"
+  - "*.qishui.com"
+  - "*.ndcpp.com"
 # 苹果 / 微软 / Steam 国内直连 CDN 专用 DNS 白名单（用于 Egern 零内存保本地 CDN 解析）
 cn_cdn_direct_domains:
   - "*.apple.com"
