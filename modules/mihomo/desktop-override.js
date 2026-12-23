@@ -1,9 +1,20 @@
-// Auto-generated from source/security-source.yaml. DO NOT EDIT DIRECTLY.
+// Auto-generated from source/security-source.yaml & rules/apns.list. DO NOT EDIT DIRECTLY.
 // 适用于 Clash Verge Rev / Mihomo Party (Clash Party) 全局扩展脚本（Global Extend Script）
-// 功能：注入零泄露弱网 DNS + TUN 防 SMHNR 泄露 + 局域网零拷贝排除 + 高吞吐进程直连前置
+// 功能：注入零泄露弱网 DNS（IPv6 启用 + IPv4 优先 + APNs 远端解析保护）+ APNs 置顶/5223 补漏 + 非 CN QUIC 拦截 + TUN 防 SMHNR 泄露 + 高吞吐进程直连前置
+// 独立挂载说明：默认指向主配置「🔔 APNs」策略组；挂载至第三方机场配置时会自动回退匹配「PROXY」或「🚀 节点选择」，避免找不到策略组报错。
+
+function resolveApnsPolicy(config, defaultPolicy) {
+  const groups = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];
+  if (groups.length === 0) return defaultPolicy;
+  const names = new Set(groups.map((g) => g && g.name).filter(Boolean));
+  for (const candidate of [defaultPolicy, "PROXY", "🚀 节点选择"]) {
+    if (names.has(candidate)) return candidate;
+  }
+  return null;
+}
 
 function main(config) {
-  config.ipv6 = false;
+  config.ipv6 = true;
   config["tcp-concurrent"] = true;
   config["keep-alive-idle"] = 15;
   config["keep-alive-interval"] = 15;
@@ -37,6 +48,16 @@ function main(config) {
       "tls://1.1.1.1"
     ],
     "nameserver-policy": {
+      "+.push.apple.com": [
+        "https://1.1.1.1/dns-query",
+        "https://8.8.8.8/dns-query",
+        "tls://1.1.1.1"
+      ],
+      "+.push-apple.com.akadns.net": [
+        "https://1.1.1.1/dns-query",
+        "https://8.8.8.8/dns-query",
+        "tls://1.1.1.1"
+      ],
       "captive.apple.com": "system",
       "connectivitycheck.gstatic.com": "system",
       "+.cmpassport.com": "system",
@@ -107,6 +128,21 @@ function main(config) {
         "tls://223.5.5.5"
       ],
       "pool.ntp.org": [
+        "https://223.5.5.5/dns-query",
+        "https://1.12.12.12/dns-query",
+        "tls://223.5.5.5"
+      ],
+      "+.icloud.com": [
+        "https://223.5.5.5/dns-query",
+        "https://1.12.12.12/dns-query",
+        "tls://223.5.5.5"
+      ],
+      "updates.cdn-apple.com": [
+        "https://223.5.5.5/dns-query",
+        "https://1.12.12.12/dns-query",
+        "tls://223.5.5.5"
+      ],
+      "itunes.apple.com": [
         "https://223.5.5.5/dns-query",
         "https://1.12.12.12/dns-query",
         "tls://223.5.5.5"
@@ -420,6 +456,23 @@ function main(config) {
     ],
   });
 
+  const apnsPolicy = resolveApnsPolicy(config, "🔔 APNs");
+  const apnsTemplates = [
+    "DOMAIN-SUFFIX,push.apple.com,__POLICY__",
+    "DOMAIN-SUFFIX,push-apple.com.akadns.net,__POLICY__",
+    "IP-CIDR,17.57.144.0/22,__POLICY__,no-resolve",
+    "IP-CIDR,17.188.128.0/18,__POLICY__,no-resolve",
+    "IP-CIDR,17.188.20.0/23,__POLICY__,no-resolve",
+    "IP-CIDR,17.249.0.0/16,__POLICY__,no-resolve",
+    "IP-CIDR,17.252.0.0/16,__POLICY__,no-resolve",
+    "AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),__POLICY__"
+  ];
+  const apnsRules = apnsPolicy
+    ? apnsTemplates.map((tpl) => tpl.replace("__POLICY__", apnsPolicy))
+    : [];
+  const quicBlockRules = [
+    "AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOSITE,cn)))),REJECT"
+  ];
   const bypassRules = [
     "PROCESS-NAME,obs64.exe,DIRECT",
     "PROCESS-NAME,OBS,DIRECT",
@@ -434,9 +487,12 @@ function main(config) {
     "PROCESS-NAME,aria2c.exe,DIRECT",
     "PROCESS-NAME,aria2c,DIRECT"
   ];
+
   const existing = Array.isArray(config.rules) ? config.rules : [];
   const existingSet = new Set(existing);
-  const toPrepend = bypassRules.filter((r) => !existingSet.has(r));
+  const toPrepend = [...apnsRules, ...quicBlockRules, ...bypassRules].filter(
+    (r) => !existingSet.has(r)
+  );
   config.rules = [...toPrepend, ...existing];
 
   return config;

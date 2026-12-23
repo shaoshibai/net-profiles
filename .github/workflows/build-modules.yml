@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - "source/security-source.yaml"
+      - "rules/apns.list"
       - "scripts/build_modules.py"
   workflow_dispatch:
 
@@ -30,7 +31,7 @@ jobs:
       - name: Generate modules and sync tower-main.ini
         run: python3 scripts/build_modules.py
 
-      - name: Validate YAML, Tower INI and Desktop JS override
+      - name: Validate YAML, INI, APNs Guards and Desktop JS override
         run: |
           python3 -c "
           import yaml
@@ -38,16 +39,34 @@ jobs:
 
           for f in [
               'modules/egern/security-base.yaml',
+              'modules/egern/apns-guard.yaml',
               'modules/mihomo/security-override.yaml',
+              'modules/mihomo/apns-guard.yaml',
               'modules/stash/security-base.stoverride',
+              'modules/stash/apns-guard.stoverride',
           ]:
               with open(f, 'r', encoding='utf-8') as fh:
                   yaml.safe_load(fh)
               print('YAML valid:', f)
 
+          quic_rule = 'AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOSITE,cn)))),REJECT'
+          for base_f in ['modules/stash/security-base.stoverride', 'modules/mihomo/security-override.yaml']:
+              txt = Path(base_f).read_text(encoding='utf-8')
+              assert quic_rule in txt and 'GEOIP,CN' not in txt, f'QUIC rule invalid in {base_f}'
+          for guard_f in ['modules/stash/apns-guard.stoverride', 'modules/mihomo/apns-guard.yaml']:
+              txt = Path(guard_f).read_text(encoding='utf-8')
+              assert 'DST-PORT,443' not in txt, f'Unexpected QUIC rule in {guard_f}'
+
           ini = Path('subconverter/tower-main.ini').read_text(encoding='utf-8')
-          assert '; >>> AUTO-SYNC:BANK-AND-CARRIER:START <<<' in ini
-          assert '; >>> AUTO-SYNC:BANK-AND-CARRIER:END <<<' in ini
+          for marker in [
+              '; >>> AUTO-SYNC:APNS:START <<<',
+              '; >>> AUTO-SYNC:APNS:END <<<',
+              '; >>> AUTO-SYNC:BANK-AND-CARRIER:START <<<',
+              '; >>> AUTO-SYNC:BANK-AND-CARRIER:END <<<',
+          ]:
+              assert marker in ini, f'Missing marker: {marker}'
+          assert 'ruleset=🔔 APNs,[]DOMAIN-SUFFIX,push.apple.com' in ini
+          assert 'custom_proxy_group=🔔 APNs\`fallback\`' in ini
           assert 'ruleset=🎯 全球直连,[]DOMAIN-SUFFIX,cmpassport.com' in ini
           assert 'ruleset=🎯 全球直连,[]DOMAIN-SUFFIX,deepseek.com' in ini
           print('Tower INI valid: subconverter/tower-main.ini')
@@ -59,14 +78,21 @@ jobs:
             const ctx = {};
             vm.createContext(ctx);
             vm.runInContext(code, ctx);
-            const out = ctx.main({ rules: ["MATCH,DIRECT"] });
-            if (!out.dns || !out.dns.enable) throw new Error("DNS missing");
-            if (!out.dns["nameserver-policy"]["+.cn"]) throw new Error("+.cn policy missing");
-            if (!out.tun || !out.tun["route-exclude-address"].includes("192.168.0.0/16")) {
+            const out1 = ctx.main({ "proxy-groups": [{ name: "🔔 APNs" }], rules: ["MATCH,DIRECT"] });
+            if (!out1.ipv6) throw new Error("ipv6 must be true");
+            if (!out1.dns || !out1.dns.enable || out1.dns.ipv6 !== false) throw new Error("DNS invalid");
+            if (!out1.dns["nameserver-policy"]["+.push.apple.com"]) throw new Error("APNs DNS policy missing");
+            if (!out1.dns["nameserver-policy"]["+.cn"]) throw new Error("+.cn policy missing");
+            if (!out1.tun || !out1.tun["route-exclude-address"].includes("192.168.0.0/16")) {
               throw new Error("TUN exclude missing");
             }
-            if (!out.rules[0].startsWith("PROCESS-NAME,")) throw new Error("Process bypass missing");
-            console.log("JS override valid: modules/mihomo/desktop-override.js (" + out.rules.length + " rules)");
+            if (!out1.rules.includes("DOMAIN-SUFFIX,push.apple.com,🔔 APNs")) throw new Error("APNs rule missing");
+            if (!out1.rules.some((r) => r.includes("DST-PORT,5223") && r.endsWith(",🔔 APNs"))) throw new Error("APNs 5223 rule missing");
+            if (!out1.rules.includes("AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOSITE,cn)))),REJECT")) throw new Error("QUIC block missing");
+            if (!out1.rules.some((r) => r.startsWith("PROCESS-NAME,"))) throw new Error("Process bypass missing");
+            const out2 = ctx.main({ "proxy-groups": [{ name: "PROXY" }], rules: ["MATCH,DIRECT"] });
+            if (!out2.rules.includes("DOMAIN-SUFFIX,push.apple.com,PROXY")) throw new Error("PROXY fallback failed");
+            console.log("JS override valid: modules/mihomo/desktop-override.js (" + out1.rules.length + " rules)");
           '
 
       - name: Commit and push generated files
@@ -77,6 +103,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
-            git commit -m "chore(sync): auto-update 6 modules and tower-main.ini [skip ci]"
+            git commit -m "chore(sync): auto-update 11 modules and tower-main.ini [skip ci]"
             git push
           fi

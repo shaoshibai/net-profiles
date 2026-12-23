@@ -1,0 +1,18 @@
+# Auto-generated from rules/apns.list & source/security-source.yaml. DO NOT EDIT DIRECTLY.
+# 独立挂载说明：默认配合本仓库主配置使用「🔔 APNs」独立 fallback 策略组；
+# 若独立挂载至第三方机场配置（无该策略组），请将下方所有「🔔 APNs」替换为 PROXY（或目标代理组名），避免找不到策略组导致加载报错。
+#!name=APNs 推送独立接管与防误杀守卫
+#!desc=由 rules/apns.list 自动编译，置顶接管 APNs 域名/专用网段与 17.0.0.0/8:5223 纯 IP 补漏，并在 MITM 首位排除 *.push.apple.com
+
+[Rule]
+DOMAIN-SUFFIX,push.apple.com,🔔 APNs
+DOMAIN-SUFFIX,push-apple.com.akadns.net,🔔 APNs
+IP-CIDR,17.57.144.0/22,🔔 APNs,no-resolve
+IP-CIDR,17.188.128.0/18,🔔 APNs,no-resolve
+IP-CIDR,17.188.20.0/23,🔔 APNs,no-resolve
+IP-CIDR,17.249.0.0/16,🔔 APNs,no-resolve
+IP-CIDR,17.252.0.0/16,🔔 APNs,no-resolve
+AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DEST-PORT,5223)),🔔 APNs
+
+[MITM]
+hostname = %INSERT% -*.push.apple.com

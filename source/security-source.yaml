@@ -1,9 +1,20 @@
-# 安全底座单一数据源（修改此文件并 Push，GitHub Actions 将自动重新生成 6 份底座并同步 tower-main.ini）
+# 安全底座单一数据源（修改此文件或 rules/apns.list 并 Push，GitHub Actions 将自动重新生成 11 份底座/守卫模块并同步 tower-main.ini）
 
 options:
-  # Surge 模块默认开启 APNs 接管；若需频繁开 iPhone 个人热点，改为 false
-  surge_include_all_networks: true
-  surge_include_apns: true
+  # 网络栈与 QUIC 拦截：启用 IPv6 且保持 IPv4 优先；代理侧拦 QUIC 加速海外 App NSE 回退 TCP
+  ipv6: true
+  prefer_ipv6: false
+  block_quic: "all-proxy"
+  use_local_host_item_for_proxy: false
+  dns_direct_fallback_proxy: true
+  # 隧道与 APNs 接管红线：开启全网与 APNs，关闭本地网段与蜂窝服务（Surge 严禁与 [SSID Setting] suspend = true 混用）
+  include_all_networks: true
+  include_apns: true
+  include_local_networks: false
+  include_cellular_services: false
+  # 独立 APNs 策略组名与 MITM 首位排除域名
+  apns_policy_name: "🔔 APNs"
+  apns_mitm_exclude: "*.push.apple.com"
   # 弱网默认关闭 Shadowrocket HTTP/3 DoH（防大陆蜂窝网络 UDP QoS 导致 DNS 握手假死）
   shadowrocket_no_h3: true
 
@@ -26,6 +37,17 @@ dns:
     - "tls://223.5.5.5"
   egern_domestic_ruleset: "https://ruleset.skk.moe/Clash/non_ip/domestic.txt"
   mihomo_geosite_cn: "geosite:cn,apple-cn,microsoft@cn,steam@cn"
+
+# APNs 远端解析保护域（必须由海外节点/proxy_doh 远端解析，严禁进入本地 [Host] / real_ip_domains / skip-proxy）
+apns_proxy_dns_domains:
+  - "*.push.apple.com"
+  - "*.push-apple.com.akadns.net"
+
+# 苹果本地 DNS 缩窄白名单（仅限以下域名，严禁写宽泛的 *.apple.com）
+apple_local_dns_domains:
+  - "*.icloud.com"
+  - "updates.cdn-apple.com"
+  - "itunes.apple.com"
 
 # 局域网与本地网络段（含 CGNAT / Tailscale 100.64.0.0/10）
 lan_cidrs:
@@ -70,7 +92,7 @@ bank_gov_domains:
   - "*.gov.cn"
 
 # 国内 AI、网盘与易触发 GeoDNS/IP 属地漂移的非 .cn 域名（仅同步国内加密 DNS 与直连，不进入 skip-proxy）
-# 注：刻意不包含 bilibili.com / douyin.com，保留 tower-main.ini 中「📺 国内媒体」的手动解锁能力
+# 注：刻意不包含 bilibili.com，保留 tower-main.ini 中「📺 国内媒体」的港澳台番剧手动解锁能力
 cn_extra_direct_domains:
   # 国内 AI 平台
   - "*.deepseek.com"
@@ -125,10 +147,12 @@ cn_extra_direct_domains:
   - "*.bytedance.com"
   - "*.qishui.com"
   - "*.ndcpp.com"
-# 苹果 / 微软 / Steam 国内直连 CDN 专用 DNS 白名单（用于 Egern 零内存保本地 CDN 解析）
+
+# 苹果 / 微软 / Steam 国内直连 CDN 专用 DNS 白名单（用于 Egern 零内存保本地 CDN 解析；严禁写入 *.apple.com）
 cn_cdn_direct_domains:
-  - "*.apple.com"
   - "*.icloud.com"
+  - "updates.cdn-apple.com"
+  - "itunes.apple.com"
   - "*.icloud-content.com"
   - "*.apple-cloudkit.com"
   - "*.mzstatic.com"

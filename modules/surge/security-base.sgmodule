@@ -1,10 +1,14 @@
 # Auto-generated from source/security-source.yaml. DO NOT EDIT DIRECTLY.
+# Surge 禁区提示：严禁在主配置 [SSID Setting] 中将 suspend = true 与 include-all-networks = true 混用。
 #!name=安全 DNS 与防白屏底座（弱网优化版）
-#!desc=国内 DoH+DoT 双协议、3 秒快速测活、禁用 UDP 降级直连、银行与政务绕过代理及一键登录走系统 DNS
+#!desc=IPv6 启用、代理侧禁 QUIC、禁用 UDP 降级直连、缩窄苹果本地 [Host]、MITM 首位排除 push.apple.com
 
 [General]
-ipv6 = false
+ipv6 = true
+ipv6-vif = auto
 test-timeout = 3
+use-local-host-item-for-proxy = false
+block-quic = all-proxy
 udp-policy-not-supported-behaviour = REJECT
 include-all-networks = true
 include-apns = true
@@ -29,3 +33,9 @@ connectivitycheck.gstatic.com = server:system
 *.local = server:system
 *.internal = server:system
 *.home.arpa = server:system
+*.icloud.com = server:system
+updates.cdn-apple.com = server:system
+itunes.apple.com = server:system
+
+[MITM]
+hostname = %INSERT% -*.push.apple.com

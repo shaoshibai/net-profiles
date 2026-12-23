@@ -1,6 +1,7 @@
 # Auto-generated from source/security-source.yaml. DO NOT EDIT DIRECTLY.
+# Egern Profile/界面必核项（模块规范不包含顶层隧道与协议开关）：ipv6: true / block_quic: true / include_all_networks: true / include_apns: true / include_local_networks: false / include_cellular_services: false
 name: 安全 DNS 与防白屏底座（大陆弱网零泄露版）
-description: DoH+DoT 竞速，国内 AI/网盘/苹果与微软 CDN 本地加密解析，未知海外域经代理防泄露，银行/政务绕过隧道
+description: DoH+DoT 竞速，APNs 强制海外加密解析与 MITM 排除，苹果本地 DNS 缩窄防误伤，银行/政务绕过隧道
 author: Custom
 
 bypass_tunnel_proxy:
@@ -60,6 +61,11 @@ real_ip_domains:
   - "stun.qq.com"
   - "stun.weixin.qq.com"
 
+mitm:
+  hostnames:
+    excludes:
+      - "*.push.apple.com"
+
 dns:
   bootstrap:
     - 223.5.5.5
@@ -79,6 +85,12 @@ dns:
       - https://8.8.8.8/dns-query
       - tls://1.1.1.1
   forward:
+    - domain_wildcard:
+        match: "*.push.apple.com"
+        value: proxy_doh
+    - domain_wildcard:
+        match: "*.push-apple.com.akadns.net"
+        value: proxy_doh
     - domain:
         match: "captive.apple.com"
         value: system
@@ -140,10 +152,13 @@ dns:
         match: "pool.ntp.org"
         value: cn_doh
     - domain_wildcard:
-        match: "*.apple.com"
-        value: cn_doh
-    - domain_wildcard:
         match: "*.icloud.com"
+        value: cn_doh
+    - domain:
+        match: "updates.cdn-apple.com"
+        value: cn_doh
+    - domain:
+        match: "itunes.apple.com"
         value: cn_doh
     - domain_wildcard:
         match: "*.icloud-content.com"

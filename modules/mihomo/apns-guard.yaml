@@ -1,0 +1,12 @@
+# Auto-generated from rules/apns.list & source/security-source.yaml. DO NOT EDIT DIRECTLY.
+# 适用说明：+rules 适用于支持该前置合并语法的覆写加载器（不会覆盖主配置其余规则）；Clash Verge Rev 桌面端请统一使用 modules/mihomo/desktop-override.js。
+# 独立挂载说明：默认指向主配置「🔔 APNs」独立 fallback 策略组；若挂载至第三方机场配置（无该策略组），请将下方所有「🔔 APNs」替换为 PROXY（或目标策略组名），避免找不到策略组导致内核加载报错。
++rules:
+  - "DOMAIN-SUFFIX,push.apple.com,🔔 APNs"
+  - "DOMAIN-SUFFIX,push-apple.com.akadns.net,🔔 APNs"
+  - "IP-CIDR,17.57.144.0/22,🔔 APNs,no-resolve"
+  - "IP-CIDR,17.188.128.0/18,🔔 APNs,no-resolve"
+  - "IP-CIDR,17.188.20.0/23,🔔 APNs,no-resolve"
+  - "IP-CIDR,17.249.0.0/16,🔔 APNs,no-resolve"
+  - "IP-CIDR,17.252.0.0/16,🔔 APNs,no-resolve"
+  - "AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),🔔 APNs"

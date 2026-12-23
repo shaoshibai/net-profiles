@@ -5,7 +5,9 @@
 !.github/workflows/*.yml
 !source/security-source.yaml
 !modules/egern/security-base.yaml
+!modules/egern/apns-guard.yaml
 !modules/mihomo/security-override.yaml
+!modules/mihomo/apns-guard.yaml
 
 # 忽略本地导出目录、备份与系统文件
 exported/
