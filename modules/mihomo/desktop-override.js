@@ -1,7 +1,7 @@
 // Auto-generated from source/security-source.yaml & rules/apns.list. DO NOT EDIT DIRECTLY.
 // 适用于 Clash Verge Rev / Mihomo Party (Clash Party) 全局扩展脚本（Global Extend Script）
 // 功能：注入零泄露弱网 DNS（IPv6 启用 + IPv4 优先 + APNs 远端解析保护）+ APNs 置顶/5223 补漏 + 非 CN QUIC 拦截 + TUN 防 SMHNR 泄露 + 高吞吐进程直连前置
-// 独立挂载说明：默认指向主配置「🔔 APNs」策略组；挂载至第三方机场配置时会自动回退匹配「PROXY」或「🚀 节点选择」，避免找不到策略组报错。
+// 独立挂载说明：默认指向主配置「APNs」策略组；挂载至第三方机场配置时会自动回退匹配「PROXY」或「🚀 节点选择」，避免找不到策略组报错。
 
 function resolveApnsPolicy(config, defaultPolicy) {
   const groups = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];
@@ -456,7 +456,7 @@ function main(config) {
     ],
   });
 
-  const apnsPolicy = resolveApnsPolicy(config, "🔔 APNs");
+  const apnsPolicy = resolveApnsPolicy(config, "APNs");
   const apnsTemplates = [
     "DOMAIN-SUFFIX,push.apple.com,__POLICY__",
     "DOMAIN-SUFFIX,push-apple.com.akadns.net,__POLICY__",

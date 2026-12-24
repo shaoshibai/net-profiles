@@ -18,11 +18,11 @@
 <!-- AUTO-GEN:ARTIFACTS:START -->
 ### 1. 全端模块与远程配置索引
 
-> 当前主订阅通道：`main`（修改 `profile.yaml` 的 `repo.subscribe_ref` 并重跑 `render_readme.py` 即可统一切流）。独立 APNs 守卫默认指向主配置 `🔔 APNs`；挂载至第三方机场配置（无该策略组）时请按各端提示改为 `PROXY`。
+> 当前主订阅通道：`main`（修改 `profile.yaml` 的 `repo.subscribe_ref` 并重跑 `render_readme.py` 即可统一切流）。独立 APNs 守卫默认指向主配置 `APNs`；挂载至第三方机场配置（无该策略组）时请按各端提示改为 `PROXY`。
 
 | 目标 / 客户端 | 产物文件与用途 | 规则数 | Raw 订阅链接 | 导入顺序与兼容提示 |
 | :--- | :--- | :---: | :--- | :--- |
-| **塔台 / Subconverter 主模板** | `subconverter/tower-main.ini`<br>5 级分流主模板（含独立 `🔔 APNs` fallback 组） | `271` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/subconverter/tower-main.ini` | 供塔台 / Subconverter 拉取导出各端完整主配置 |
+| **塔台 / Subconverter 主模板** | `subconverter/tower-main.ini`<br>5 级分流主模板（含独立 `APNs` fallback 组） | `271` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/subconverter/tower-main.ini` | 供塔台 / Subconverter 拉取导出各端完整主配置 |
 | **单一 APNs 纯规则源** | `rules/apns.list`<br>全端复用无策略名纯规则源（域名 + 5 段 Push CIDR） | `7` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/rules/apns.list` | 可独立作为 rule-set 引用；5223 补漏由各端 apns-guard 注入 |
 | **Egern** | `modules/egern/security-base.yaml`<br>安全底座（DNS / 防白屏 / MITM 排除） | DNS/配置 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/egern/security-base.yaml` | 先挂安全底座再挂 APNs 守卫；界面开启 IPv6 / 拦截 QUIC / 包含所有网络与 APNs；第三方机场在 compat_arguments 改 APNS_POLICY |
 | **Egern** | `modules/egern/apns-guard.yaml`<br>APNs 守卫（置顶 + 5223 补漏 + compat_arguments） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/egern/apns-guard.yaml` | 挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名 |
@@ -42,15 +42,15 @@
 
 | 二进制规则集 | behavior | 条目数 | 使用提示（搭配 `no-resolve` 与覆写） | Raw 下载链接（固定 `release` 分支） |
 | :--- | :---: | :---: | :--- | :--- |
-| `mrs/apns-domain.mrs` | `domain` | `2` 条 | 指向 `🔔 APNs`；5223 复合补漏仍由 `apns-guard.yaml` 承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/apns-domain.mrs` |
-| `mrs/apns-ipcidr.mrs` | `ipcidr` | `5` 条 | 指向 `🔔 APNs`，务必搭配 `no-resolve`；残余 `AND` 规则由守卫模块承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/apns-ipcidr.mrs` |
+| `mrs/apns-domain.mrs` | `domain` | `2` 条 | 指向 `APNs`；5223 复合补漏仍由 `apns-guard.yaml` 承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/apns-domain.mrs` |
+| `mrs/apns-ipcidr.mrs` | `ipcidr` | `5` 条 | 指向 `APNs`，务必搭配 `no-resolve`；残余 `AND` 规则由守卫模块承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/apns-ipcidr.mrs` |
 | `mrs/security-direct-domain.mrs` | `domain` | `68` 条 | 指向 `🎯 全球直连`（银行/政务/一键登录/高敏直连域） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/security-direct-domain.mrs` |
 | `mrs/security-direct-ipcidr.mrs` | `ipcidr` | `8` 条 | 指向 `🎯 全球直连`，务必搭配 `no-resolve`；桌面进程规则由 `desktop-override.js` 承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/security-direct-ipcidr.mrs` |
 <!-- AUTO-GEN:ARTIFACTS:END -->
 
 ## 二、部署必核对清单
 
-1. **节点命名前缀**：为高信任度独享/自建节点备注加上 `自建`、`独享`、`Private` 或 `MyVPS` 任一关键字，方可进入 `🛡️ 自建节点` 硬隔离组（未匹配到自建节点时金融组自动触发 `REJECT` 熔断）；若有专用低抖动纯 TCP 推送主稳节点，可附加 `APNs` 或 `Push` 关键字优先锁入独立 `🔔 APNs`（`fallback`）组。
+1. **节点命名前缀**：为高信任度独享/自建节点备注加上 `自建`、`独享`、`Private` 或 `MyVPS` 任一关键字，方可进入 `🛡️ 自建节点` 硬隔离组（未匹配到自建节点时金融组自动触发 `REJECT` 熔断）；若有专用低抖动纯 TCP 推送主稳节点，可附加 `APNs` 或 `Push` 关键字优先锁入独立 `APNs`（`fallback`）组。
 2. **Shadowrocket 界面必核项**：除导入模块外，小火箭需同步在 App 内「设置 → 隧道」手动开启 **包括所有网络 / 包括 APNs / 强制路由**（保持「包括本地网络」与「包括蜂窝服务」关闭）。
 3. **Egern 界面/Profile 必核项**：`設定` 中开启 **IPv6**、开启 **拦截 QUIC（`block_quic: true`）**、开启 **策略变更时关闭连接**；`隧道` 中开启 **包含所有网络** 与 **包含 APNs**（保持「包含本地网络」和「包含蜂窝服务」关闭；需开 iPhone 个人热点时临时关闭代理）。如塔台导出的主配置第 1 行自带 `dns: {}` 且导致模块 DNS 未生效，删除该空行即可。
 4. **Surge 禁区**：严禁在主配置 `[SSID Setting]` 中将 `suspend = true` 与 `include-all-networks = true` 混用。

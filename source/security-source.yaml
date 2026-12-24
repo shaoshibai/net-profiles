@@ -13,7 +13,7 @@ options:
   include_local_networks: false
   include_cellular_services: false
   # 独立 APNs 策略组名与 MITM 首位排除域名
-  apns_policy_name: "🔔 APNs"
+  apns_policy_name: "APNs"
   apns_mitm_exclude: "*.push.apple.com"
   # 弱网默认关闭 Shadowrocket HTTP/3 DoH（防大陆蜂窝网络 UDP QoS 导致 DNS 握手假死）
   shadowrocket_no_h3: true

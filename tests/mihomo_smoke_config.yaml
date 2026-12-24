@@ -18,7 +18,7 @@ proxies:
     udp: true
 
 proxy-groups:
-  - name: "🔔 APNs"
+  - name: "APNs"
     type: fallback
     proxies:
       - "dummy-apns-node"
@@ -72,10 +72,10 @@ rule-providers:
     path: ./mrs/security-direct-ipcidr.mrs
 
 rules:
-  - "RULE-SET,apns-pure,🔔 APNs"
-  - "RULE-SET,apns-domain-mrs,🔔 APNs"
-  - "RULE-SET,apns-ipcidr-mrs,🔔 APNs,no-resolve"
-  - "AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),🔔 APNs"
+  - "RULE-SET,apns-pure,APNs"
+  - "RULE-SET,apns-domain-mrs,APNs"
+  - "RULE-SET,apns-ipcidr-mrs,APNs,no-resolve"
+  - "AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),APNs"
   - "RULE-SET,security-direct-domain-mrs,🎯 全球直连"
   - "RULE-SET,security-direct-ipcidr-mrs,🎯 全球直连,no-resolve"
   - "DOMAIN-SUFFIX,openai.com,🚀 节点选择"

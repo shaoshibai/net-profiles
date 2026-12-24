@@ -14,7 +14,7 @@ policies:
   # 核心分流与兜底策略（19 个 ruleset= 直接引用策略组）
   direct: "🎯 全球直连"
   proxy: "🚀 节点选择"
-  apns: "🔔 APNs"
+  apns: "APNs"
   ai: "🤖 AI 服务"
   finance: "💳 金融支付"
   core_account: "🔒 核心账号"

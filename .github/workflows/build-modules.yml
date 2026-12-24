@@ -43,10 +43,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -85,10 +85,15 @@ jobs:
           import yaml
 
           default_profile = yaml.safe_load(Path("profile.yaml").read_text(encoding="utf-8"))
+          # 仅将个人仓库标识与含非 ASCII（中文/Emoji）的默认策略名列入个人字面量黑名单，
+          # 避免将纯英文通用协议词（如 "APNs"）误判为个人泄漏。
+          personal_policies = [
+              v for v in default_profile["policies"].values() if not v.isascii()
+          ]
           forbidden = [
               default_profile["repo"]["owner"],
               default_profile["repo"]["name"],
-              *default_profile["policies"].values(),
+              *personal_policies,
           ]
           root = Path("/tmp/fork-smoke")
           hits = []
@@ -105,7 +110,10 @@ jobs:
               for rel, tok in hits:
                   print(f"ERROR: residual personal token {tok!r} in {rel}", file=sys.stderr)
               sys.exit(1)
-          print(f"Fork smoke scan PASSED: 0 residual personal tokens across {file_count} generated files.")
+          print(
+              f"Fork smoke scan PASSED: 0 residual personal tokens "
+              f"(checked {len(forbidden)} tokens across {file_count} generated files)."
+          )
           '
           rm -rf /tmp/fork-smoke
 
@@ -242,7 +250,7 @@ jobs:
           '
 
       - name: Upload dist/ preview artifact (7-day retention)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: net-profiles-dist
           path: dist/
@@ -260,10 +268,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -295,7 +303,7 @@ jobs:
       contents: write
     steps:
       - name: Download verified dist/ artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: net-profiles-dist
           path: /tmp/release-dist
