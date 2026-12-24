@@ -1,11 +1,11 @@
 # 5 级分流声明式黄金回归测试用例
-# 真实策略组与层级均严格对应 subconverter/tower-main.ini：
+# 全部策略期望统一使用 @<policy_key> 逻辑引用（运行时按 --profile 自动翻译），向后兼容字面量与内建关键词（DIRECT / REJECT）：
 #   Tier 0: 前置基础（本地域名 / DNS 上游 IP / 规则源域名自举）
-#   Tier 1: 第 1 级（置顶）APNs 独立接管（🔔 APNs）+ 客户端前置守卫（5223 补漏 / 非 CN QUIC / 桌面进程）
-#   Tier 2: 第 2 级 国内银行 / 政务 / 12306 / 运营商一键登录 / 国内高敏直连 / 苹果微软 Steam 国内 CDN（🎯 全球直连）
-#   Tier 3: 第 3 级 海外核心 App 业务规则（AI / 金融 / 核心账号 / 流媒体 / Steam / 苹果 / 微软 / 电报 / 节点选择）
+#   Tier 1: 第 1 级（置顶）APNs 独立接管（@apns）+ 客户端前置守卫（5223 补漏 / 非 CN QUIC / 桌面进程）
+#   Tier 2: 第 2 级 国内银行 / 政务 / 12306 / 运营商一键登录 / 国内高敏直连 / 苹果微软 Steam 国内 CDN（@direct）
+#   Tier 3: 第 3 级 海外核心 App 业务规则（@ai / @finance / @core_account / 流媒体 / @steam / @apple / @microsoft / @telegram / @proxy）
 #   Tier 4: 第 4 级 拦截预留位（暂不启用）
-#   Tier 5: 第 5 级 国内常规直连 / 私有 IP / 非 APNs 苹果与电报 IP / GEOIP,CN / FINAL（🐟 漏网之鱼）
+#   Tier 5: 第 5 级 国内常规直连 / 私有 IP / 非 APNs 苹果与电报 IP / GEOIP,CN / FINAL（@final）
 
 default_clients:
   - surge
@@ -58,7 +58,7 @@ cases:
       host: "raw.githubusercontent.com"
       dst_port: 443
     expect:
-      policy: "🚀 节点选择"
+      policy: "@proxy"
       max_tier: 0
       dns_resolved: false
 
@@ -67,7 +67,7 @@ cases:
       dst_ip: "1.1.1.1"
       dst_port: 443
     expect:
-      policy: "🚀 节点选择"
+      policy: "@proxy"
       max_tier: 0
       dns_resolved: false
 
@@ -76,7 +76,7 @@ cases:
       dst_ip: "223.5.5.5"
       dst_port: 443
     expect:
-      policy: "🎯 全球直连"
+      policy: "@direct"
       max_tier: 0
       dns_resolved: false
 
@@ -87,7 +87,7 @@ cases:
       dst_port: 5223
       protocol: "tcp"
     expect:
-      policy: "🔔 APNs"
+      policy: "@apns"
       max_tier: 1
       dns_resolved: false
 
@@ -97,7 +97,7 @@ cases:
       dst_port: 443
       protocol: "tcp"
     expect:
-      policy: "🔔 APNs"
+      policy: "@apns"
       max_tier: 1
       dns_resolved: false
 
@@ -107,7 +107,7 @@ cases:
       dst_port: 5223
       protocol: "tcp"
     expect:
-      policy: "🔔 APNs"
+      policy: "@apns"
       max_tier: 1
       dns_resolved: false
 
@@ -117,7 +117,7 @@ cases:
       dst_port: 5223
       protocol: "tcp"
     expect:
-      policy: "🔔 APNs"
+      policy: "@apns"
       max_tier: 1
       dns_resolved: false
 
@@ -127,7 +127,7 @@ cases:
       dst_port: 5223
       protocol: "tcp"
     expect:
-      policy: "🔔 APNs"
+      policy: "@apns"
       max_tier: 1
       dns_resolved: false
 
@@ -137,7 +137,7 @@ cases:
       dst_port: 5223
       protocol: "tcp"
     expect:
-      policy: "🔔 APNs"
+      policy: "@apns"
       max_tier: 1
       dns_resolved: false
       matched_type: "AND"
@@ -148,7 +148,7 @@ cases:
       dst_port: 443
       protocol: "tcp"
     expect:
-      policy: "🍎 苹果服务"
+      policy: "@apple"
       tier: 5
       dns_resolved: false
 
@@ -158,7 +158,7 @@ cases:
       host: "ebank.icbc.com.cn"
       dst_port: 443
     expect:
-      policy: "🎯 全球直连"
+      policy: "@direct"
       max_tier: 2
       dns_resolved: false
 
@@ -167,7 +167,7 @@ cases:
       host: "open.95516.com"
       dst_port: 443
     expect:
-      policy: "🎯 全球直连"
+      policy: "@direct"
       max_tier: 2
       dns_resolved: false
 
@@ -176,7 +176,7 @@ cases:
       host: "www.gov.cn"
       dst_port: 443
     expect:
-      policy: "🎯 全球直连"
+      policy: "@direct"
       max_tier: 2
       dns_resolved: false
 
@@ -185,7 +185,7 @@ cases:
       host: "wap.cmpassport.com"
       dst_port: 443
     expect:
-      policy: "🎯 全球直连"
+      policy: "@direct"
       max_tier: 2
       dns_resolved: false
 
@@ -194,7 +194,7 @@ cases:
       host: "open.id6.me"
       dst_port: 443
     expect:
-      policy: "🎯 全球直连"
+      policy: "@direct"
       max_tier: 2
       dns_resolved: false
 
@@ -203,7 +203,7 @@ cases:
       host: "api.deepseek.com"
       dst_port: 443
     expect:
-      policy: "🎯 全球直连"
+      policy: "@direct"
       max_tier: 2
       dns_resolved: false
 
@@ -212,7 +212,7 @@ cases:
       host: "st.dl.eccdnx.com"
       dst_port: 443
     expect:
-      policy: "🎯 全球直连"
+      policy: "@direct"
       max_tier: 2
       dns_resolved: false
 
@@ -222,7 +222,7 @@ cases:
       host: "api.openai.com"
       dst_port: 443
     expect:
-      policy: "🤖 AI 服务"
+      policy: "@ai"
       tier: 3
       dns_resolved: false
 
@@ -231,7 +231,7 @@ cases:
       host: "apple-relay.apple.com"
       dst_port: 443
     expect:
-      policy: "🤖 AI 服务"
+      policy: "@ai"
       tier: 3
       dns_resolved: false
 
@@ -240,7 +240,7 @@ cases:
       host: "copilot-proxy.githubusercontent.com"
       dst_port: 443
     expect:
-      policy: "🤖 AI 服务"
+      policy: "@ai"
       tier: 3
       dns_resolved: false
 
@@ -249,7 +249,7 @@ cases:
       host: "www.paypal.com"
       dst_port: 443
     expect:
-      policy: "💳 金融支付"
+      policy: "@finance"
       tier: 3
       dns_resolved: false
 
@@ -258,7 +258,7 @@ cases:
       host: "imap.gmail.com"
       dst_port: 993
     expect:
-      policy: "🔒 核心账号"
+      policy: "@core_account"
       tier: 3
       dns_resolved: false
 
@@ -267,7 +267,7 @@ cases:
       host: "www.bilibili.com"
       dst_port: 443
     expect:
-      policy: "📺 国内媒体"
+      policy: "@domestic_media"
       tier: 3
       dns_resolved: false
 
@@ -276,7 +276,7 @@ cases:
       host: "rr1---sn.googlevideo.com"
       dst_port: 443
     expect:
-      policy: "📹 YouTube"
+      policy: "@youtube"
       tier: 3
       dns_resolved: false
 
@@ -285,7 +285,7 @@ cases:
       host: "www.netflix.com"
       dst_port: 443
     expect:
-      policy: "🎥 奈飞视频"
+      policy: "@netflix"
       tier: 3
       dns_resolved: false
 
@@ -294,7 +294,7 @@ cases:
       host: "www.hulu.com"
       dst_port: 443
     expect:
-      policy: "🐭 迪士尼+"
+      policy: "@disney"
       tier: 3
       dns_resolved: false
 
@@ -303,7 +303,7 @@ cases:
       host: "open.spotify.com"
       dst_port: 443
     expect:
-      policy: "🎧 Spotify"
+      policy: "@spotify"
       tier: 3
       dns_resolved: false
 
@@ -312,7 +312,7 @@ cases:
       host: "api.tiktokv.com"
       dst_port: 443
     expect:
-      policy: "🎵 TikTok"
+      policy: "@tiktok"
       tier: 3
       dns_resolved: false
 
@@ -321,7 +321,7 @@ cases:
       host: "store.steampowered.com"
       dst_port: 443
     expect:
-      policy: "🎮 Steam"
+      policy: "@steam"
       tier: 3
       dns_resolved: false
 
@@ -330,7 +330,7 @@ cases:
       host: "www.apple.com"
       dst_port: 443
     expect:
-      policy: "🍎 苹果服务"
+      policy: "@apple"
       tier: 3
       dns_resolved: false
 
@@ -339,7 +339,7 @@ cases:
       host: "www.google.com"
       dst_port: 443
     expect:
-      policy: "🚀 节点选择"
+      policy: "@proxy"
       tier: 3
       dns_resolved: false
 
@@ -348,7 +348,7 @@ cases:
       host: "avatars.githubusercontent.com"
       dst_port: 443
     expect:
-      policy: "🚀 节点选择"
+      policy: "@proxy"
       tier: 3
       dns_resolved: false
 
@@ -358,7 +358,7 @@ cases:
       host: "v.qq.com"
       dst_port: 443
     expect:
-      policy: "🎯 全球直连"
+      policy: "@direct"
       tier: 5
       dns_resolved: false
 
@@ -367,7 +367,7 @@ cases:
       dst_ip: "192.168.1.1"
       dst_port: 80
     expect:
-      policy: "🎯 全球直连"
+      policy: "@direct"
       tier: 5
       dns_resolved: false
 
@@ -376,7 +376,7 @@ cases:
       dst_ip: "149.154.167.50"
       dst_port: 443
     expect:
-      policy: "📲 电报消息"
+      policy: "@telegram"
       tier: 5
       dns_resolved: false
 
@@ -385,7 +385,7 @@ cases:
       host: "unlisted-domestic-bank.example"
       dst_port: 443
     expect:
-      policy: "🎯 全球直连"
+      policy: "@direct"
       tier: 5
       dns_resolved: true
       matched_type: "GEOIP"
@@ -395,7 +395,7 @@ cases:
       host: "unknown-overseas-app.example"
       dst_port: 443
     expect:
-      policy: "🐟 漏网之鱼"
+      policy: "@final"
       tier: 5
       dns_resolved: true
       matched_type: "FINAL"
@@ -408,7 +408,7 @@ cases:
       protocol: "udp"
     expect:
       # Surge / Egern / Shadowrocket 在传输层由 block-quic 拦截，规则层仍命中代理组
-      policy: "🚀 节点选择"
+      policy: "@proxy"
       tier: 3
       dns_resolved: false
     expect_by_client:
@@ -434,7 +434,7 @@ cases:
       dst_port: 443
       protocol: "udp"
     expect:
-      policy: "📺 国内媒体"
+      policy: "@domestic_media"
       tier: 3
       dns_resolved: false
 
@@ -446,7 +446,7 @@ cases:
       process_name: "obs64.exe"
     expect:
       # 移动端/非桌面端不注入 PROCESS-NAME 直连规则，落入 FINAL 兜底
-      policy: "🐟 漏网之鱼"
+      policy: "@final"
       tier: 5
       dns_resolved: true
       matched_type: "FINAL"

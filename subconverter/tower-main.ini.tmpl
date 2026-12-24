@@ -1,0 +1,409 @@
+; 塔台 (Tower) 大陆弱网防泄漏封版（2026 独立 APNs 解耦 · 5 级严格分流 · 零 DNS 泄露 · 自动化同步）
+; 节点命名要求：自建/独享节点备注请包含「自建」「独享」「Private」或「MyVPS」；专用 APNs 低抖动纯 TCP 主稳节点可附加「APNs」或「Push」关键字
+
+[custom]
+; ==================== 前置基础：本地域名、DNS 上游与规则源自举 ====================
+
+; 0. 本地域名、DNS 上游 IP 与规则源域名自举（防 DNS 循环依赖与规则拉取超时）
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,lan
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,local
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,internal
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,home.arpa
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,localhost.ptlogin2.qq.com
+; 国内加密 DoH / DoT 与 Bootstrap 上游 IP 显式直连
+ruleset=${policy.direct},[]IP-CIDR,223.5.5.5/32,no-resolve
+ruleset=${policy.direct},[]IP-CIDR,1.12.12.12/32,no-resolve
+ruleset=${policy.direct},[]IP-CIDR,119.29.29.29/32,no-resolve
+; 海外加密 DoH / DoT 上游 IP 显式代理（供 Egern / Mihomo 未知域防泄露查询经代理发出）
+ruleset=${policy.proxy},[]IP-CIDR,1.1.1.1/32,no-resolve
+ruleset=${policy.proxy},[]IP-CIDR,8.8.8.8/32,no-resolve
+; 规则源域名自举代理（仅精确自举 raw.githubusercontent.com，避免截胡下方 AI 服务中的 copilot-proxy.githubusercontent.com）
+ruleset=${policy.proxy},[]DOMAIN,raw.githubusercontent.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,ruleset.skk.moe
+
+; ==================== 第 1 级（置顶）：APNs 推送独立接管 ====================
+
+; 1. Apple APNs 纯规则源自动同步（单一真源：rules/apns.list；IP 条目均带 no-resolve，零提前 DNS 解析）
+; 注：17.0.0.0/8 + 5223 纯 IP 补漏因各端端口关键字方言差异（DEST-PORT vs DST-PORT），统一由各端原生 apns-guard 模块注入；严禁纳入 443 端口
+; >>> AUTO-SYNC:APNS:START <<<
+ruleset=${policy.apns},[]DOMAIN-SUFFIX,push.apple.com
+ruleset=${policy.apns},[]DOMAIN-SUFFIX,push-apple.com.akadns.net
+ruleset=${policy.apns},[]IP-CIDR,17.57.144.0/22,no-resolve
+ruleset=${policy.apns},[]IP-CIDR,17.188.128.0/18,no-resolve
+ruleset=${policy.apns},[]IP-CIDR,17.188.20.0/23,no-resolve
+ruleset=${policy.apns},[]IP-CIDR,17.249.0.0/16,no-resolve
+ruleset=${policy.apns},[]IP-CIDR,17.252.0.0/16,no-resolve
+; >>> AUTO-SYNC:APNS:END <<<
+
+; ==================== 第 2 级：常规苹果国内 / 直连规则与国内高敏直连 ====================
+
+; 2. 国内主流银行、政务、12306、运营商一键登录、国内 AI/网盘防误伤与 Apple 联网探测直连
+; >>> AUTO-SYNC:BANK-AND-CARRIER:START <<<
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,ccb.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,abcchina.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,abcchina.com.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,icbc.com.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,cmbchina.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,boc.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,95516.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,bankcomm.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,psbc.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,pingan.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,citicbank.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,cib.com.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,spdb.com.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,12306.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,gov.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,cmpassport.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,id6.me
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,wostore.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,deepseek.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,doubao.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,coze.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,kimi.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,moonshot.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,tongyi.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,qianwen.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,bigmodel.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,chatglm.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,zhipuai.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,minimax.chat
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,hailuoai.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,alipan.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,aliyundrive.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,quark.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,123pan.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,123pan.cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,115.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,115cdn.net
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,baidupcs.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,xiaohongshu.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,xhscdn.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,weibo.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,zhihu.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,meituan.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,dianping.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,amap.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,didiglobal.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,xiaojukeji.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,douyin.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,douyincdn.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,douyinpic.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,douyinstatic.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,douyinvod.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,douyinec.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,jinritemai.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,ecombdapi.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,ecombdimg.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,ecombdstatic.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,zijieapi.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,snssdk.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,amemv.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,pstatp.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,byteimg.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,bytegecko.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,bytegoofy.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,bytedance.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,qishui.com
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,ndcpp.com
+; >>> AUTO-SYNC:BANK-AND-CARRIER:END <<<
+ruleset=${policy.direct},[]DOMAIN,captive.apple.com
+
+; 3. 苹果 / 微软 / Steam 国内专属 CDN 直连（若塔台拉取 steam@cn.list 报 404 可将 @ 替换为 %40）
+ruleset=${policy.direct},https://ruleset.skk.moe/Clash/non_ip/apple_cn.txt
+ruleset=${policy.direct},https://ruleset.skk.moe/Clash/non_ip/microsoft_cdn.txt
+ruleset=${policy.direct},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/steam@cn.list
+
+; ==================== 第 3 级：海外核心 App 业务规则（保障 NSE 后台拉取） ====================
+
+; 4. AI 服务（纯内联核心域名 + Apple Intelligence，严格排在 apple.list 之上防被 apple.com 截胡）
+ruleset=${policy.ai},https://ruleset.skk.moe/Clash/non_ip/apple_intelligence.txt
+; OpenAI / ChatGPT / Sora
+ruleset=${policy.ai},[]DOMAIN,openai.auth0.com
+ruleset=${policy.ai},[]DOMAIN,openai-api.arkoselabs.com
+ruleset=${policy.ai},[]DOMAIN,client-api.arkoselabs.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,openai.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,chatgpt.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,chat.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,oaistatic.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,oaiusercontent.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,sora.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,ai.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,openaiapi-site.azureedge.net
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,chatgpt.livekit.cloud
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,turn.livekit.cloud
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,host.livekit.cloud
+; Anthropic / Claude
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,claude.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,claude.ai
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,claudeusercontent.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,anthropic.com
+; Google Gemini / AI Studio / NotebookLM / 扩展开发与移动端接口
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,gemini.google.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,bard.google.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,aistudio.google.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,makersuite.google.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,ai.google.dev
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,generativeai.google
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,alkalimakersuite-pa.clients6.google.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,deepmind.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,deepmind.google
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,notebooklm.google.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,notebooklm.google
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,labs.google
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,jules.google.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,generativelanguage.googleapis.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,proactivebackend-pa.googleapis.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,robinfrontend-pa.googleapis.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,aisandbox-pa.googleapis.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,geller-pa.googleapis.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,waa-pa.googleapis.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,cloudcode-pa.googleapis.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com
+; Copilot（仅匹配专用域名，不劫持 www.bing.com）
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,githubcopilot.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,copilot-proxy.githubusercontent.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,copilot.microsoft.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,sydney.bing.com
+; xAI / Perplexity / Cursor / Poe
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,x.ai
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,grok.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,perplexity.ai
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,pplx.ai
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,cursor.sh
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,cursor.com
+ruleset=${policy.ai},[]DOMAIN-SUFFIX,poe.com
+
+; 5. 海外金融与支付（纯内联硬隔离；仅允许自建节点或手动切直连，杜绝机场脏 IP）
+ruleset=${policy.finance},[]DOMAIN-SUFFIX,paypal.com
+ruleset=${policy.finance},[]DOMAIN-SUFFIX,paypalobjects.com
+ruleset=${policy.finance},[]DOMAIN-SUFFIX,paypal.me
+; 个人常用海外银行、汇款或券商域名请仅在本地私有规则中追加：
+; ruleset=${policy.finance},[]DOMAIN-SUFFIX,example-bank.com
+
+; 6. 核心账号与海外邮箱（Google / 微软鉴权与收信同出口防裂脑；默认走自建，保留应急备选）
+; Google 账号与 Gmail
+ruleset=${policy.core_account},[]DOMAIN,accounts.google.com
+ruleset=${policy.core_account},[]DOMAIN,myaccount.google.com
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,gmail.com
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,googlemail.com
+ruleset=${policy.core_account},[]DOMAIN,mail.google.com
+; Microsoft 账号与 Outlook
+ruleset=${policy.core_account},[]DOMAIN,login.microsoftonline.com
+ruleset=${policy.core_account},[]DOMAIN,login.live.com
+ruleset=${policy.core_account},[]DOMAIN,account.microsoft.com
+ruleset=${policy.core_account},[]DOMAIN,account.live.com
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,outlook.com
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,hotmail.com
+ruleset=${policy.core_account},[]DOMAIN,outlook.office365.com
+ruleset=${policy.core_account},[]DOMAIN,outlook.live.com
+ruleset=${policy.core_account},[]DOMAIN,smtp.office365.com
+; Proton / Fastmail 与密码管理
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,proton.me
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,protonmail.com
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,fastmail.com
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,bitwarden.com
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,bitwarden.net
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,bitwarden.eu
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,1password.com
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,1password.eu
+ruleset=${policy.core_account},[]DOMAIN-SUFFIX,1password.ca
+
+; 7. 国内主流媒体（仅保留 B 站港澳台番剧按需解锁核心域名；其余常规国内媒体由下方 domestic.txt 与直连层覆盖）
+ruleset=${policy.domestic_media},[]DOMAIN-SUFFIX,bilibili.com
+ruleset=${policy.domestic_media},[]DOMAIN-SUFFIX,bilivideo.com
+ruleset=${policy.domestic_media},[]DOMAIN-SUFFIX,biliapi.net
+ruleset=${policy.domestic_media},[]DOMAIN-SUFFIX,biliapi.com
+ruleset=${policy.domestic_media},[]DOMAIN-SUFFIX,hdslb.com
+ruleset=${policy.domestic_media},[]DOMAIN-SUFFIX,b23.tv
+
+; 8. 国际视频与流媒体（MetaCubeX 活跃纯域名源 + 轻量精选内联）
+ruleset=${policy.youtube},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/youtube.list
+ruleset=${policy.tiktok},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/tiktok.list
+ruleset=${policy.netflix},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/netflix.list
+ruleset=${policy.disney},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/disney.list
+ruleset=${policy.spotify},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/spotify.list
+; 爱奇艺国际版 / Twitch / Max / Prime Video / BBC / 巴哈姆特 / Abema / Crunchyroll / Niconico / SoundCloud
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,iq.com
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,twitch.tv
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,ttvnw.net
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,jtvnw.net
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,twitchcdn.net
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,hbo.com
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,hbomax.com
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,hbomaxcdn.com
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,max.com
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,discomax.com
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,primevideo.com
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,amazonvideo.com
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,aiv-cdn.net
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,aiv-delivery.net
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,bbc.co.uk
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,bbci.co.uk
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,bbc.com
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,bahamut.com.tw
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,gamer.com.tw
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,bahamut.akamaized.net
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,gamer-cds.cdn.hinet.net
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,gamer2-cds.cdn.hinet.net
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,abema.tv
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,abema.io
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,abematv.akamaized.net
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,crunchyroll.com
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,nicovideo.jp
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,niconico.jp
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,nimg.jp
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,dmc.nico
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,soundcloud.com
+ruleset=${policy.global_media},[]DOMAIN-SUFFIX,sndcdn.com
+
+; 9. 专项服务（纯 non_ip 活跃源 + 测速纯内联）
+ruleset=${policy.proxy},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/onedrive.list
+ruleset=${policy.steam},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/steam.list
+ruleset=${policy.apple},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/apple.list
+ruleset=${policy.microsoft},https://ruleset.skk.moe/Clash/non_ip/microsoft.txt
+ruleset=${policy.telegram},https://ruleset.skk.moe/Clash/non_ip/telegram.txt
+ruleset=${policy.speedtest},[]DOMAIN-SUFFIX,speedtest.net
+ruleset=${policy.speedtest},[]DOMAIN-SUFFIX,ooklaserver.net
+ruleset=${policy.speedtest},[]DOMAIN-SUFFIX,fast.com
+ruleset=${policy.speedtest},[]DOMAIN,speed.cloudflare.com
+
+; 10. 海外核心 App 与主流海外 CDN 前置代理（保障 NSE 后台拉取 + Sukka non_ip/cdn 与 global）
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,google.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,googleapis.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,gstatic.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,googleusercontent.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,github.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,githubassets.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,github.io
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,githubusercontent.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,x.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,twitter.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,twimg.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,t.co
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,instagram.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,cdninstagram.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,threads.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,threads.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,facebook.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,fbcdn.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,whatsapp.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,whatsapp.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,line.me
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,line-scdn.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,discord.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,discordapp.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,discordapp.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,discord.gg
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,discord.media
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,reddit.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,redd.it
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,wikipedia.org
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,cloudflare.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,pages.dev
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,vercel.app
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,huggingface.co
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,notion.so
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,docker.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,docker.io
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,v2ex.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,pixiv.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,pximg.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,medium.com
+; 高频海外静态资源与对象存储 CDN
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,akamai.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,akamaiedge.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,akamaihd.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,akamaized.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,fastly.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,fastlylb.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,cloudfront.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,amazonaws.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,azureedge.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,jsdelivr.net
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,unpkg.com
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,gravatar.com
+ruleset=${policy.proxy},https://ruleset.skk.moe/Clash/non_ip/cdn.txt
+ruleset=${policy.proxy},https://ruleset.skk.moe/Clash/non_ip/global.txt
+
+; ==================== 第 4 级：广告 / 隐私 / 劫持拦截（预留位，暂不启用） ====================
+; 如需启用轻量广告/劫持拦截，请严格保持在此位置（排在全部第 3 级海外 App 业务规则之后），严禁置顶以防误杀推送注册与保活接口，并严控体积防 iOS 50MB OOM：
+; ruleset=REJECT,https://ruleset.skk.moe/Clash/non_ip/reject.txt
+
+; ==================== 第 5 级：国内常规直连、私有 IP-CIDR、专项 IP 与白名单兜底 ====================
+
+; 11. 活跃国内域名直连（Sukka domestic + direct，减少穿透 GEOIP 延迟；补充 domestic.txt 未收录的爱奇艺 / 芒果TV CDN）
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,cn
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,71.am
+ruleset=${policy.direct},[]DOMAIN-SUFFIX,imgo.tv
+ruleset=${policy.direct},https://ruleset.skk.moe/Clash/non_ip/domestic.txt
+ruleset=${policy.direct},https://ruleset.skk.moe/Clash/non_ip/direct.txt
+
+; 12. 私有 / 局域网与广播/多播 IPv4 网段直连（均带 no-resolve）
+ruleset=${policy.direct},[]IP-CIDR,10.0.0.0/8,no-resolve
+ruleset=${policy.direct},[]IP-CIDR,100.64.0.0/10,no-resolve
+ruleset=${policy.direct},[]IP-CIDR,127.0.0.0/8,no-resolve
+ruleset=${policy.direct},[]IP-CIDR,169.254.0.0/16,no-resolve
+ruleset=${policy.direct},[]IP-CIDR,172.16.0.0/12,no-resolve
+ruleset=${policy.direct},[]IP-CIDR,192.168.0.0/16,no-resolve
+ruleset=${policy.direct},[]IP-CIDR,224.0.0.0/4,no-resolve
+ruleset=${policy.direct},[]IP-CIDR,255.255.255.255/32,no-resolve
+
+; 13. 苹果非 APNs 官方 IP 段（APNs 5 个专用网段已在第 1 级置顶优先命中 ${policy.apns}）与 Telegram 官方 IP 段
+ruleset=${policy.apple},https://ruleset.skk.moe/Clash/ip/apple_services.txt
+ruleset=${policy.telegram},https://ruleset.skk.moe/Clash/ip/telegram.txt
+
+; 14. 国内 IP 兜底与白名单漏网之鱼（默认走代理；此处 GEOIP,CN 有意触发 DNS 解析以兜底未列明国内域名）
+; lint:ignore=E003_NO_RESOLVE
+ruleset=${policy.direct},[]GEOIP,CN
+ruleset=${policy.final},[]FINAL
+
+; ==================== 自定义策略组 (custom_proxy_group) ====================
+
+; 【独立 APNs 推送组】强制 fallback（严禁 url-test 防测速抖动踢断 5223 长连接），与主力「${policy.proxy}」完全解耦
+; 优先锁死带 APNs/Push/自建/独享/Private/MyVPS 的低抖动纯 TCP 主稳节点，故障时按序切换至 SG/JP/HK 备用节点（600s 冷静测活）
+custom_proxy_group=${policy.apns}`fallback`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请)).*(APNs|Push|自建|独享|Private|MyVPS)`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|APNs|Push|自建|独享|Private|MyVPS)).*(新加坡|狮城|獅城|(^|[^A-Za-z])(SG|SGP|SIN)([^A-Za-z]|$)|Singapore|🇸🇬)`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|APNs|Push|自建|独享|Private|MyVPS)).*(日本|川日|东京|東京|大阪|泉日|埼玉|沪日|深日|京日|广日|(^|[^A-Za-z])(JP|JPN|NRT|TYO|KIX)([^A-Za-z]|$)|Japan|🇯🇵)`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|APNs|Push|自建|独享|Private|MyVPS)).*(香港|沪港|呼港|中港|穗港|广港|京港|(^|[^A-Za-z])(HK|HKG|HKT|HKBN|HGC|WTT)([^A-Za-z]|$)|Hong\s?Kong|🇭🇰)`[]${policy.manual}`http://www.gstatic.com/generate_204`600,5
+
+; 【核心隔离组】仅拉取自建/独享节点；尾部挂 REJECT 作为防泄露熔断（绝不偷跑共享机场）
+custom_proxy_group=${policy.private_node}`select`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请)).*(自建|独享|Private|MyVPS)`[]REJECT
+
+custom_proxy_group=${policy.proxy}`select`[]${policy.fallback}`[]${policy.manual}`[]${policy.private_node}`[]${policy.region_sg}`[]${policy.region_jp}`[]${policy.region_tw}`[]${policy.region_hk}`[]${policy.region_us}`[]${policy.region_kr}`[]${policy.region_other}`[]DIRECT
+; 跨运营商选线子组（供 Egern conditional / Surge subnet 本地自动调度，导入后在界面分别选定各网最快节点）
+custom_proxy_group=${policy.carrier_ct}`select`[]${policy.fallback}`[]${policy.region_sg}`[]${policy.region_jp}`[]${policy.region_tw}`[]${policy.region_hk}`[]${policy.region_us}`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请)).*$
+custom_proxy_group=${policy.carrier_cu}`select`[]${policy.fallback}`[]${policy.region_jp}`[]${policy.region_sg}`[]${policy.region_hk}`[]${policy.region_tw}`[]${policy.region_us}`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请)).*$
+custom_proxy_group=${policy.carrier_5g}`select`[]${policy.fallback}`[]${policy.region_sg}`[]${policy.region_hk}`[]${policy.region_jp}`[]${policy.region_tw}`[]${policy.region_us}`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请)).*$
+
+; 金融支付保持硬隔离；核心账号默认锁定自建节点，留出美/日应急备选以防 VPS 维护时无法登录 Google / 微软
+custom_proxy_group=${policy.finance}`select`[]${policy.private_node}`[]DIRECT
+custom_proxy_group=${policy.core_account}`select`[]${policy.private_node}`[]${policy.region_us}`[]${policy.region_jp}`[]DIRECT
+custom_proxy_group=${policy.ai}`select`[]${policy.private_node}`[]${policy.region_us}`[]${policy.region_jp}`[]${policy.region_sg}`[]${policy.region_tw}`[]${policy.region_kr}`[]${policy.region_other}`[]${policy.manual}`[]${policy.proxy}
+
+custom_proxy_group=${policy.apple}`select`[]DIRECT`[]${policy.proxy}`[]${policy.private_node}`[]${policy.region_hk}`[]${policy.region_us}`[]${policy.region_jp}
+custom_proxy_group=${policy.microsoft}`select`[]DIRECT`[]${policy.proxy}`[]${policy.private_node}`[]${policy.region_hk}`[]${policy.region_us}`[]${policy.region_jp}`[]${policy.region_sg}
+custom_proxy_group=${policy.steam}`select`[]${policy.proxy}`[]${policy.direct}`[]${policy.region_hk}`[]${policy.region_tw}`[]${policy.region_jp}`[]${policy.region_us}
+custom_proxy_group=${policy.domestic_media}`select`[]${policy.direct}`[]${policy.region_hk}`[]${policy.region_tw}`[]${policy.proxy}
+custom_proxy_group=${policy.youtube}`select`[]${policy.proxy}`[]${policy.region_sg}`[]${policy.region_jp}`[]${policy.region_tw}`[]${policy.region_hk}`[]${policy.region_us}`[]${policy.region_other}`[]${policy.manual}
+custom_proxy_group=${policy.tiktok}`select`[]${policy.region_tw}`[]${policy.region_jp}`[]${policy.region_sg}`[]${policy.region_us}`[]${policy.region_kr}`[]${policy.manual}`[]${policy.global_media}
+custom_proxy_group=${policy.global_media}`select`[]${policy.proxy}`[]${policy.region_sg}`[]${policy.region_tw}`[]${policy.region_jp}`[]${policy.region_us}`[]${policy.region_kr}`[]${policy.region_hk}`[]${policy.manual}`[]DIRECT
+custom_proxy_group=${policy.netflix}`select`[]${policy.global_media}`[]${policy.region_sg}`[]${policy.region_hk}`[]${policy.region_tw}`[]${policy.region_jp}`[]${policy.region_us}`[]${policy.manual}
+custom_proxy_group=${policy.disney}`select`[]${policy.global_media}`[]${policy.region_sg}`[]${policy.region_hk}`[]${policy.region_tw}`[]${policy.region_jp}`[]${policy.region_us}`[]${policy.manual}
+custom_proxy_group=${policy.spotify}`select`[]${policy.global_media}`[]${policy.region_sg}`[]${policy.region_hk}`[]${policy.region_tw}`[]${policy.region_jp}`[]${policy.region_us}`[]${policy.region_other}`[]${policy.manual}`[]DIRECT
+custom_proxy_group=${policy.telegram}`select`[]${policy.proxy}`[]${policy.region_sg}`[]${policy.region_hk}`[]${policy.region_tw}`[]${policy.region_jp}`[]${policy.region_us}`[]${policy.manual}`[]DIRECT
+custom_proxy_group=${policy.speedtest}`select`[]DIRECT`[]${policy.private_node}`[]${policy.fallback}`[]${policy.manual}`[]${policy.region_sg}`[]${policy.region_jp}`[]${policy.region_hk}`[]${policy.region_tw}`[]${policy.region_kr}`[]${policy.region_us}`[]${policy.region_other}
+custom_proxy_group=${policy.direct}`select`[]DIRECT`[]${policy.proxy}
+custom_proxy_group=${policy.final}`select`[]${policy.proxy}`[]${policy.direct}`[]${policy.manual}
+
+; ==================== 底层节点组（弱网快速恢复：主故障转移 120,3 · 港日 300,3 · 排除自建节点） ====================
+
+custom_proxy_group=${policy.fallback}`fallback`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|自建|独享|Private|MyVPS)).*(新加坡|狮城|獅城|(^|[^A-Za-z])(SG|SGP|SIN)([^A-Za-z]|$)|Singapore|🇸🇬)`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|自建|独享|Private|MyVPS)).*(日本|川日|东京|東京|大阪|泉日|埼玉|沪日|深日|京日|广日|(^|[^A-Za-z])(JP|JPN|NRT|TYO|KIX)([^A-Za-z]|$)|Japan|🇯🇵)`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|自建|独享|Private|MyVPS)).*(台湾|台灣|台北|新北|彰化|(^|[^A-Za-z])(TW|TPE|CHT|Hinet)([^A-Za-z]|$)|Taiwan|🇹🇼)`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|自建|独享|Private|MyVPS)).*(香港|沪港|呼港|中港|穗港|广港|京港|(^|[^A-Za-z])(HK|HKG|HKT|HKBN|HGC|WTT)([^A-Za-z]|$)|Hong\s?Kong|🇭🇰)`[]${policy.manual}`http://www.gstatic.com/generate_204`120,3
+custom_proxy_group=${policy.manual}`select`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请)).*$
+custom_proxy_group=${policy.region_hk}`fallback`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|自建|独享|Private|MyVPS)).*(香港|沪港|呼港|中港|穗港|广港|京港|(^|[^A-Za-z])(HK|HKG|HKT|HKBN|HGC|WTT)([^A-Za-z]|$)|Hong\s?Kong|🇭🇰)`[]${policy.manual}`http://www.gstatic.com/generate_204`300,3
+custom_proxy_group=${policy.region_jp}`fallback`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|自建|独享|Private|MyVPS)).*(日本|川日|东京|東京|大阪|泉日|埼玉|沪日|深日|京日|广日|(^|[^A-Za-z])(JP|JPN|NRT|TYO|KIX)([^A-Za-z]|$)|Japan|🇯🇵)`[]${policy.manual}`http://www.gstatic.com/generate_204`300,3
+custom_proxy_group=${policy.region_tw}`select`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|自建|独享|Private|MyVPS)).*(台湾|台灣|台北|新北|彰化|(^|[^A-Za-z])(TW|TPE|CHT|Hinet)([^A-Za-z]|$)|Taiwan|🇹🇼)`[]${policy.region_jp}
+custom_proxy_group=${policy.region_sg}`select`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|自建|独享|Private|MyVPS)).*(新加坡|狮城|獅城|(^|[^A-Za-z])(SG|SGP|SIN)([^A-Za-z]|$)|Singapore|🇸🇬)`[]${policy.manual}
+custom_proxy_group=${policy.region_us}`select`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|自建|独享|Private|MyVPS)).*(美国|美國|波特兰|达拉斯|俄勒冈|凤凰城|费利蒙|硅谷|拉斯维加斯|洛杉矶|圣何塞|圣克拉拉|西雅图|芝加哥|纽约|亚特兰大|迈阿密|休斯顿|丹佛|(^|[^A-Za-z])(US|USA|LAX|SJC|SEA|NYC|ORD|DFW|IAD)([^A-Za-z]|$)|United\s?States|🇺🇸)`[]${policy.region_jp}
+custom_proxy_group=${policy.region_kr}`select`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请|自建|独享|Private|MyVPS)).*(韩国|韓國|首尔|首爾|(^|[^A-Za-z])(KR|KOR|ICN)([^A-Za-z]|$)|Korea|🇰🇷)`[]${policy.manual}
+custom_proxy_group=${policy.region_other}`select`(?i)^(?!.*(香港|沪港|呼港|中港|穗港|广港|京港|(^|[^A-Za-z])(HK|HKG|HKT|HKBN|HGC|WTT)([^A-Za-z]|$)|Hong\s?Kong|🇭🇰|台湾|台灣|台北|新北|彰化|(^|[^A-Za-z])(TW|TPE|CHT|Hinet)([^A-Za-z]|$)|Taiwan|🇹🇼|新加坡|狮城|獅城|(^|[^A-Za-z])(SG|SGP|SIN)([^A-Za-z]|$)|Singapore|🇸🇬|日本|川日|东京|東京|大阪|泉日|埼玉|沪日|深日|京日|广日|(^|[^A-Za-z])(JP|JPN|NRT|TYO|KIX)([^A-Za-z]|$)|Japan|🇯🇵|美国|美國|波特兰|达拉斯|俄勒冈|凤凰城|费利蒙|硅谷|拉斯维加斯|洛杉矶|圣何塞|圣克拉拉|西雅图|芝加哥|纽约|亚特兰大|迈阿密|休斯顿|丹佛|(^|[^A-Za-z])(US|USA|LAX|SJC|SEA|NYC|ORD|DFW|IAD)([^A-Za-z]|$)|United\s?States|🇺🇸|韩国|韓國|首尔|首爾|(^|[^A-Za-z])(KR|KOR|ICN)([^A-Za-z]|$)|Korea|🇰🇷|自建|独享|Private|MyVPS|剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请)).*$`[]${policy.manual}
+
+enable_rule_generator=true
+overwrite_original_rules=true

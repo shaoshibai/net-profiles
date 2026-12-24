@@ -4,34 +4,49 @@
 
 > **安全红线**：本仓库仅存放脱敏模板与安全底座，严禁提交包含节点 IP、端口、UUID、密码或订阅 Token 的导出文件。
 
+<!-- AUTO-GEN:STATS:START -->
+| 工程指标 | 当前基线（确定性统计） |
+| :--- | :--- |
+| **验证通过 IR 规则总数** | `285` 条（严格语义校验 + 跨客户端方言门禁通过） |
+| **支持目标客户端** | `6` 端（共 `11` 份客户端模块 + `4` 份 Mihomo `.mrs` 二进制规则集） |
+| **离线回归断言总数** | `240` 组（`40` cases × `6` clients，`--mode stub`） |
+| **当前主订阅通道** | `main`（仓库 `shaoshibai/net-profiles`，由 `profile.yaml` 的 `repo.subscribe_ref` 控制） |
+<!-- AUTO-GEN:STATS:END -->
+
 ## 一、各端 Raw 导入链接
 
-### 1. 主模板与单一纯规则源
-| 类型 | 用途 | Raw 链接 |
-| :--- | :--- | :--- |
-| **塔台 / Subconverter** | 5 级规则转换主模板（含独立 `🔔 APNs` fallback 组） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/subconverter/tower-main.ini` |
-| **单一 APNs 规则源** | 全端复用纯规则源（无策略名，含域名与专用 Push 网段） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/rules/apns.list` |
+<!-- AUTO-GEN:ARTIFACTS:START -->
+### 1. 全端模块与远程配置索引
 
-### 2. 安全底座模块（DNS / IPv6 / QUIC / 隧道 / MITM 排除）
-| 客户端 | 用途 | Raw 链接 |
-| :--- | :--- | :--- |
-| **Egern** | 安全 DNS 与防白屏模块 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/egern/security-base.yaml` |
-| **Mihomo（移动端/路由）** | 零泄露弱网 + 非 CN QUIC 拦截 YAML 覆写（支持 `+rules` 加载器） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/mihomo/security-override.yaml` |
-| **Mihomo（Win/macOS）** | 桌面 TUN 旁路 + APNs + 非 CN QUIC 拦截 + 零泄露 JS 覆写（Clash Verge Rev 桌面端统一用此文件） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/mihomo/desktop-override.js` |
-| **Stash** | 安全 DNS + 非 CN QUIC 拦截覆写 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/stash/security-base.stoverride` |
-| **Surge** | 安全 DNS、QUIC 拦截与推送底座模块 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/surge/security-base.sgmodule` |
-| **Shadowrocket** | 安全 DNS、QUIC 拦截与双网推送底座模块 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/shadowrocket/security-base.module` |
+> 当前主订阅通道：`main`（修改 `profile.yaml` 的 `repo.subscribe_ref` 并重跑 `render_readme.py` 即可统一切流）。独立 APNs 守卫默认指向主配置 `🔔 APNs`；挂载至第三方机场配置（无该策略组）时请按各端提示改为 `PROXY`。
 
-### 3. 独立解耦 APNs 守卫模块（含 `17.0.0.0/8:5223` 纯 IP 补漏）
-> 默认策略名指向主配置 `🔔 APNs`；若独立挂载至第三方机场配置（无 `🔔 APNs` 组），Surge / Egern 直接在模块参数界面将 `APNS_POLICY` 改为 `PROXY`，Shadowrocket / Stash / Mihomo YAML 请将模块内 `🔔 APNs` 替换为 `PROXY`。
+| 目标 / 客户端 | 产物文件与用途 | 规则数 | Raw 订阅链接 | 导入顺序与兼容提示 |
+| :--- | :--- | :---: | :--- | :--- |
+| **塔台 / Subconverter 主模板** | `subconverter/tower-main.ini`<br>5 级分流主模板（含独立 `🔔 APNs` fallback 组） | `271` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/subconverter/tower-main.ini` | 供塔台 / Subconverter 拉取导出各端完整主配置 |
+| **单一 APNs 纯规则源** | `rules/apns.list`<br>全端复用无策略名纯规则源（域名 + 5 段 Push CIDR） | `7` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/rules/apns.list` | 可独立作为 rule-set 引用；5223 补漏由各端 apns-guard 注入 |
+| **Egern** | `modules/egern/security-base.yaml`<br>安全底座（DNS / 防白屏 / MITM 排除） | DNS/配置 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/egern/security-base.yaml` | 先挂安全底座再挂 APNs 守卫；界面开启 IPv6 / 拦截 QUIC / 包含所有网络与 APNs；第三方机场在 compat_arguments 改 APNS_POLICY |
+| **Egern** | `modules/egern/apns-guard.yaml`<br>APNs 守卫（置顶 + 5223 补漏 + compat_arguments） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/egern/apns-guard.yaml` | 挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名 |
+| **Mihomo（移动端/路由）** | `modules/mihomo/security-override.yaml`<br>安全底座（零泄露 DNS + 非 CN QUIC 拦截） | `1` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/mihomo/security-override.yaml` | 适用于支持 +rules 前置合并语法的覆写加载器；桌面端请改用 desktop-override.js |
+| **Mihomo（移动端/路由）** | `modules/mihomo/apns-guard.yaml`<br>APNs 守卫（+rules 前置 + 5223 补漏） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/mihomo/apns-guard.yaml` | 挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名 |
+| **Mihomo（Win/macOS）** | `modules/mihomo/desktop-override.js`<br>桌面全局扩展（DNS + APNs + QUIC + TUN 旁路 + 进程直连） | `21` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/mihomo/desktop-override.js` | Clash Verge Rev / Mihomo Party 全局扩展脚本（内置零泄露 DNS + APNs + QUIC 拦截 + 进程直连，自动回退 PROXY） |
+| **Stash** | `modules/stash/security-base.stoverride`<br>安全底座（DNS + 非 CN QUIC 拦截 + MITM 排除） | `1` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/stash/security-base.stoverride` | 兼容 Stash 3.x / 5.x；先挂安全底座再挂 APNs 守卫，独立挂载第三方机场时替换策略组名 |
+| **Stash** | `modules/stash/apns-guard.stoverride`<br>APNs 守卫（置顶 + 5223 补漏 + MITM 排除） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/stash/apns-guard.stoverride` | 挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名 |
+| **Surge** | `modules/surge/security-base.sgmodule`<br>安全底座（DNS / QUIC / 全网与 APNs 接管） | DNS/配置 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/surge/security-base.sgmodule` | 支持 #!arguments 界面修改 APNS_POLICY；严禁在 [SSID Setting] 中将 suspend = true 与 include-all-networks = true 混用 |
+| **Surge** | `modules/surge/apns-guard.sgmodule`<br>APNs 守卫（#!arguments + 5223 补漏） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/surge/apns-guard.sgmodule` | 挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名 |
+| **Shadowrocket** | `modules/shadowrocket/security-base.module`<br>安全底座（DNS / QUIC / 隧道参数与防白屏） | DNS/配置 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/shadowrocket/security-base.module` | 需同步在 App「设置 → 隧道」手动开启：包括所有网络 / 包括 APNs / 强制路由（关闭本地网络与蜂窝服务） |
+| **Shadowrocket** | `modules/shadowrocket/apns-guard.module`<br>APNs 守卫（置顶 + 5223 补漏 + MITM 排除） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/shadowrocket/apns-guard.module` | 挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名 |
 
-| 客户端 | 用途 | Raw 链接 |
-| :--- | :--- | :--- |
-| **Surge** | 独立 APNs 置顶与 `DEST-PORT,5223` 守卫（支持 `#!arguments`） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/surge/apns-guard.sgmodule` |
-| **Shadowrocket** | 独立 APNs 置顶与 `DEST-PORT,5223` 守卫 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/shadowrocket/apns-guard.module` |
-| **Egern** | 独立 APNs 置顶与 `dest_port: 5223` 守卫（支持 `compat_arguments`） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/egern/apns-guard.yaml` |
-| **Stash** | 独立 APNs 置顶与 `DST-PORT,5223` 守卫 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/stash/apns-guard.stoverride` |
-| **Mihomo** | 独立 APNs `+rules` 前置与 `DST-PORT,5223` 守卫（适用于支持 `+rules` 合并的覆写加载器；Clash Verge Rev 桌面端统一使用 `desktop-override.js`） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/mihomo/apns-guard.yaml` |
+### 2. Mihomo `.mrs` 二进制规则集索引
+
+> 以下 `.mrs` 二进制规则集固定从独立 `release` 分支分发（**合入 `main` 首次发布后生效**）；仅包含 `domain` / `ipcidr` 可二值化条目，残余 `AND` / `PROCESS-NAME` 等复合规则继续由对应覆写模块或 `desktop-override.js` 承接。
+
+| 二进制规则集 | behavior | 条目数 | 使用提示（搭配 `no-resolve` 与覆写） | Raw 下载链接（固定 `release` 分支） |
+| :--- | :---: | :---: | :--- | :--- |
+| `mrs/apns-domain.mrs` | `domain` | `2` 条 | 指向 `🔔 APNs`；5223 复合补漏仍由 `apns-guard.yaml` 承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/apns-domain.mrs` |
+| `mrs/apns-ipcidr.mrs` | `ipcidr` | `5` 条 | 指向 `🔔 APNs`，务必搭配 `no-resolve`；残余 `AND` 规则由守卫模块承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/apns-ipcidr.mrs` |
+| `mrs/security-direct-domain.mrs` | `domain` | `68` 条 | 指向 `🎯 全球直连`（银行/政务/一键登录/高敏直连域） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/security-direct-domain.mrs` |
+| `mrs/security-direct-ipcidr.mrs` | `ipcidr` | `8` 条 | 指向 `🎯 全球直连`，务必搭配 `no-resolve`；桌面进程规则由 `desktop-override.js` 承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/security-direct-ipcidr.mrs` |
+<!-- AUTO-GEN:ARTIFACTS:END -->
 
 ## 二、部署必核对清单
 

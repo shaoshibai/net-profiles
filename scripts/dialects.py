@@ -65,7 +65,7 @@ _EGERN_YAML_KEYS: dict[RuleType, str] = {
 # 注：关于 Shadowrocket 兼容性核对：
 #   - Shadowrocket 2.2+ 原生支持 Surge 风格逻辑规则 AND/OR/NOT 及 DEST-PORT，
 #     且本仓库现有 modules/shadowrocket/apns-guard.module 已使用
-#     AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DEST-PORT,5223)),🔔 APNs 作为 5223 纯 IP 补漏；
+#     AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DEST-PORT,5223)),<APNS_POLICY> 作为 5223 纯 IP 补漏；
 #   - 因此在 shadowrocket 方言中保留 AND/OR/NOT 与 DEST-PORT 为 NATIVE（保证零破坏兼容），
 #     同时严格 REJECT Shadowrocket iOS 不支持的 DOMAIN-WILDCARD、PROTOCOL、PROCESS-NAME、GEOSITE。
 CLIENT_REGISTRY: dict[str, ClientSpec] = {

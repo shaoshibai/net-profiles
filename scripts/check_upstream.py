@@ -22,6 +22,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from build_modules import ROOT, TOWER_INI_FILE  # noqa: E402
 from ir import parse_upstream_content  # noqa: E402
+from profile import DEFAULT_PROFILE_FILE  # noqa: E402
 from router_sim import DEFAULT_UPSTREAM_CACHE  # noqa: E402
 import test_routing  # noqa: E402
 
@@ -387,6 +388,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="上游 20 源三层漂移巡检（传输/污染熔断 → 体量基线熔断 → 在线回归联动）"
     )
     parser.add_argument(
+        "--profile",
+        type=Path,
+        default=DEFAULT_PROFILE_FILE,
+        help="个人拓扑配置文件路径（默认 profile.yaml，联动 --run-routing-tests 时透传）",
+    )
+    parser.add_argument(
         "--ini",
         type=Path,
         default=TOWER_INI_FILE,
@@ -447,6 +454,7 @@ def _resolve(path: Path) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    profile_path = _resolve(args.profile)
     ini_path = _resolve(args.ini)
     cache_dir = _resolve(args.cache_dir)
     baseline_path = _resolve(args.baseline)
@@ -549,6 +557,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         routing_ec = test_routing.main(
             [
+                "--profile",
+                str(profile_path),
                 "--cases",
                 str(cases_path),
                 "--mode",

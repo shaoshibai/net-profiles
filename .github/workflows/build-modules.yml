@@ -6,20 +6,26 @@ on:
       - main
       - ai-sandbox
     paths:
+      - "profile.yaml"
+      - "README.md"
       - "source/security-source.yaml"
       - "rules/apns.list"
       - "scripts/*.py"
       - "subconverter/tower-main.ini"
+      - "subconverter/tower-main.ini.tmpl"
       - "tests/**"
       - ".github/workflows/build-modules.yml"
   pull_request:
     branches:
       - main
     paths:
+      - "profile.yaml"
+      - "README.md"
       - "source/security-source.yaml"
       - "rules/apns.list"
       - "scripts/*.py"
       - "subconverter/tower-main.ini"
+      - "subconverter/tower-main.ini.tmpl"
       - "tests/**"
       - ".github/workflows/build-modules.yml"
   workflow_dispatch:
@@ -52,6 +58,56 @@ jobs:
 
       - name: P0 Declarative 5-tier routing regression tests (offline stub)
         run: python3 scripts/test_routing.py --cases tests/routing_cases.yaml --mode stub
+
+      - name: P2 Workspace artifact sync gate (tower-main.ini & 11 modules)
+        run: python3 scripts/build_modules.py --check-sync
+
+      - name: P2 Deterministic README sync gate
+        run: python3 scripts/render_readme.py --profile profile.yaml --check
+
+      - name: P2 Fork de-personalization smoke gate
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/fork-smoke
+          python3 scripts/build_modules.py \
+            --profile tests/fixtures/fork_profile.yaml \
+            --dist-dir /tmp/fork-smoke \
+            --release-ref release \
+            --emit-mrs-src /tmp/fork-smoke/.mrs-src \
+            --strict
+          python3 scripts/test_routing.py \
+            --profile tests/fixtures/fork_profile.yaml \
+            --cases tests/routing_cases.yaml \
+            --mode stub
+          python3 -c '
+          from pathlib import Path
+          import sys
+          import yaml
+
+          default_profile = yaml.safe_load(Path("profile.yaml").read_text(encoding="utf-8"))
+          forbidden = [
+              default_profile["repo"]["owner"],
+              default_profile["repo"]["name"],
+              *default_profile["policies"].values(),
+          ]
+          root = Path("/tmp/fork-smoke")
+          hits = []
+          file_count = 0
+          for p in sorted(root.rglob("*")):
+              if not p.is_file():
+                  continue
+              file_count += 1
+              text = p.read_text(encoding="utf-8", errors="ignore")
+              for token in forbidden:
+                  if token in text:
+                      hits.append((str(p.relative_to(root)), token))
+          if hits:
+              for rel, tok in hits:
+                  print(f"ERROR: residual personal token {tok!r} in {rel}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Fork smoke scan PASSED: 0 residual personal tokens across {file_count} generated files.")
+          '
+          rm -rf /tmp/fork-smoke
 
       - name: Assemble self-contained dist/ and export .mrs sources
         run: |
@@ -134,6 +190,8 @@ jobs:
           from pathlib import Path
 
           for f in [
+              'profile.yaml',
+              'tests/fixtures/fork_profile.yaml',
               'dist/modules/egern/security-base.yaml',
               'dist/modules/egern/apns-guard.yaml',
               'dist/modules/mihomo/security-override.yaml',
@@ -165,16 +223,18 @@ jobs:
               assert marker in ini, f'Missing marker: {marker}'
           print('Tower INI valid: dist/subconverter/tower-main.ini')
           "
-          node -e '
+          APNS_POLICY=$(python3 -c 'import yaml; print(yaml.safe_load(open("profile.yaml", encoding="utf-8"))["policies"]["apns"])')
+          APNS_POLICY="${APNS_POLICY}" node -e '
             const fs = require("fs");
             const vm = require("vm");
+            const apnsPolicy = process.env.APNS_POLICY;
             const code = fs.readFileSync("dist/modules/mihomo/desktop-override.js", "utf8");
             const ctx = {};
             vm.createContext(ctx);
             vm.runInContext(code, ctx);
-            const out1 = ctx.main({ "proxy-groups": [{ name: "🔔 APNs" }], rules: ["MATCH,DIRECT"] });
+            const out1 = ctx.main({ "proxy-groups": [{ name: apnsPolicy }], rules: ["MATCH,DIRECT"] });
             if (!out1.ipv6 || !out1.dns || out1.dns.ipv6 !== false) throw new Error("DNS/IPv6 invalid");
-            if (!out1.rules.includes("DOMAIN-SUFFIX,push.apple.com,🔔 APNs")) throw new Error("APNs rule missing");
+            if (!out1.rules.includes("DOMAIN-SUFFIX,push.apple.com," + apnsPolicy)) throw new Error("APNs rule missing");
             if (!out1.rules.includes("AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOSITE,cn)))),REJECT")) throw new Error("QUIC block missing");
             const out2 = ctx.main({ "proxy-groups": [{ name: "PROXY" }], rules: ["MATCH,DIRECT"] });
             if (!out2.rules.includes("DOMAIN-SUFFIX,push.apple.com,PROXY")) throw new Error("PROXY fallback failed");

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""从 source/security-source.yaml 与 rules/apns.list 经「解析 → IR → 校验 → 方言门禁 → 多端渲染」生成 11 份模块并同步 tower-main.ini。"""
+"""与个人身份解耦的分流规则编译器：profile.yaml → 模板渲染 → IR → 语义校验 → 方言门禁 → 多端产物 / dist / .mrs 源。"""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from dialects import (  # noqa: E402
     LoweredRule,
+    bucket_rules_for_mrs,
     lower_rules_for_client,
     render_classical,
     render_egern_yaml,
@@ -38,12 +39,18 @@ from ir import (  # noqa: E402
     parse_rule_line,
     parse_yaml_string_list_items,
 )
+from profile import (  # noqa: E402
+    DEFAULT_PROFILE_FILE,
+    ProfileConfig,
+    load_profile,
+)
 from validator import validate_rules, validate_security_invariants  # noqa: E402
 
 ROOT = SCRIPT_DIR.parent
 SOURCE_FILE = ROOT / "source" / "security-source.yaml"
 APNS_RULES_FILE = ROOT / "rules" / "apns.list"
 TOWER_INI_FILE = ROOT / "subconverter" / "tower-main.ini"
+TOWER_TMPL_FILE = ROOT / "subconverter" / "tower-main.ini.tmpl"
 
 BANNER = "# Auto-generated from source/security-source.yaml. DO NOT EDIT DIRECTLY."
 APNS_BANNER = "# Auto-generated from rules/apns.list & source/security-source.yaml. DO NOT EDIT DIRECTLY."
@@ -58,25 +65,16 @@ _TIER0_HEADER_RE = re.compile(r"^;\s*=+\s*前置基础")
 _TIER_HEADER_RE = re.compile(r"^;\s*=+\s*第\s*(\d+)\s*级")
 _TIER_TAG_RE = re.compile(r"@tier:(\d+)")
 
-# 仅匹配指向本仓库自身（shaoshibai/net-profiles）的 GitHub Raw URL 分支段，绝不误改第三方源（如 MetaCubeX）
-# 注：经全仓扫描，当前 runtime 产物（tower-main.ini / source / modules）中自引用链接为 0 条（13 条仅在 README.md）；
-# 保留该重写逻辑以确保未来任何产物新增本仓自引用链接时自动对齐 release 分支。
-SELF_REPO_SLUG = "shaoshibai/net-profiles"
-SELF_RAW_URL_RE = re.compile(
-    rf"(https://raw\.githubusercontent\.com/{re.escape(SELF_REPO_SLUG)}/)"
-    rf"(?:refs/heads/)?(?:main|ai-sandbox)/"
-)
-
 DESKTOP_JS_TEMPLATE = """__JS_BANNER__
 // 适用于 Clash Verge Rev / Mihomo Party (Clash Party) 全局扩展脚本（Global Extend Script）
 // 功能：注入零泄露弱网 DNS（IPv6 启用 + IPv4 优先 + APNs 远端解析保护）+ APNs 置顶/5223 补漏 + 非 CN QUIC 拦截 + TUN 防 SMHNR 泄露 + 高吞吐进程直连前置
-// 独立挂载说明：默认指向主配置「__APNS_POLICY__」策略组；挂载至第三方机场配置时会自动回退匹配「PROXY」或「🚀 节点选择」，避免找不到策略组报错。
+// 独立挂载说明：默认指向主配置「__APNS_POLICY__」策略组；挂载至第三方机场配置时会自动回退匹配「PROXY」或「__PROXY_POLICY__」，避免找不到策略组报错。
 
 function resolveApnsPolicy(config, defaultPolicy) {
   const groups = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];
   if (groups.length === 0) return defaultPolicy;
   const names = new Set(groups.map((g) => g && g.name).filter(Boolean));
-  for (const candidate of [defaultPolicy, "PROXY", "🚀 节点选择"]) {
+  for (const candidate of __FALLBACK_CANDIDATES__) {
     if (names.has(candidate)) return candidate;
   }
   return null;
@@ -181,6 +179,7 @@ def _make_quic_block_rule() -> RuleIR:
 def load_synced_direct_ir(
     source_path: Path = SOURCE_FILE,
     *,
+    direct_policy: str,
     root: Path = ROOT,
 ) -> list[RuleIR]:
     """从 source/security-source.yaml 解析需同步至 tower-main.ini 的直连域名 IR（去重保序）。"""
@@ -199,13 +198,41 @@ def load_synced_direct_ir(
         rules.append(
             domain_pattern_to_ir(
                 pattern,
-                policy="🎯 全球直连",
+                policy=direct_policy,
                 loc=loc,
                 only_targets=only_targets,
                 lint_ignore=lint_ignore,
             )
         )
     return rules
+
+
+def load_extension_rules(
+    file_paths: tuple[str, ...],
+    *,
+    policy: str,
+    tier: int,
+    module: str,
+    root: Path = ROOT,
+) -> tuple[list[RuleIR], list[Diagnostic]]:
+    """加载 profile.extensions 中声明的个人附加 .list 规则文件。"""
+    rules: list[RuleIR] = []
+    diags: list[Diagnostic] = []
+    for rel_str in file_paths:
+        p = Path(rel_str)
+        resolved = p if p.is_absolute() else root / p
+        f_rules, f_diags = parse_list_file(
+            resolved,
+            root=root,
+            module=module,
+            tier=tier,
+            has_policy=False,
+            default_policy=policy,
+            reject_inline_policy=True,
+        )
+        rules.extend(f_rules)
+        diags.extend(f_diags)
+    return rules, diags
 
 
 def load_desktop_process_ir(
@@ -240,29 +267,16 @@ def load_desktop_process_ir(
     return rules
 
 
-def parse_tower_ini_inline_ir(
-    ini_path: Path = TOWER_INI_FILE,
+def parse_tower_ini_text_inline_ir(
+    text: str,
     *,
+    source_label: str,
     apns_rules: list[RuleIR],
     synced_direct_rules: list[RuleIR],
-    root: Path = ROOT,
+    extra_proxy_rules: list[RuleIR] = (),
 ) -> tuple[list[RuleIR], list[Diagnostic]]:
-    """解析 tower-main.ini 全部内联规则（用最新编译结果替换两处自动同步区块用于全流校验）。"""
-    rel_file = str(ini_path.relative_to(root))
+    """解析渲染后的 tower-main.ini 文本中全部内联规则（含自动同步块与扩展钩子）。"""
     diags: list[Diagnostic] = []
-
-    if not ini_path.exists():
-        diags.append(
-            Diagnostic(
-                level="ERROR",
-                code="E004_BAD_VALUE",
-                message=f"未找到塔台模板文件: {rel_file}",
-                loc=SourceLoc(file=rel_file, line=1, module="tower-main", tier=0),
-            )
-        )
-        return [], diags
-
-    text = ini_path.read_text(encoding="utf-8")
     for marker in (
         APNS_START_MARKER,
         APNS_END_MARKER,
@@ -274,14 +288,15 @@ def parse_tower_ini_inline_ir(
                 Diagnostic(
                     level="ERROR",
                     code="E007_INVARIANT",
-                    message=f"{rel_file} 缺少自动化同步锚点: {marker}",
-                    loc=SourceLoc(file=rel_file, line=1, module="tower-main", tier=0),
+                    message=f"{source_label} 缺少自动化同步锚点: {marker}",
+                    loc=SourceLoc(file=source_label, line=1, module="tower-main", tier=0),
                 )
             )
 
     rules: list[RuleIR] = []
     current_tier = 0
     in_sync_block: str | None = None
+    extra_proxy_injected = False
     pending_only: frozenset[str] = frozenset()
     pending_ignore: frozenset[str] = frozenset()
 
@@ -316,13 +331,18 @@ def parse_tower_ini_inline_ir(
         if stripped.startswith(";") or stripped.startswith("#"):
             tag_m = _TIER_TAG_RE.search(stripped)
             if tag_m:
-                current_tier = int(tag_m.group(1))
+                new_tier = int(tag_m.group(1))
             elif _TIER0_HEADER_RE.search(stripped):
-                current_tier = 0
+                new_tier = 0
             else:
                 hdr_m = _TIER_HEADER_RE.search(stripped)
-                if hdr_m:
-                    current_tier = int(hdr_m.group(1))
+                new_tier = int(hdr_m.group(1)) if hdr_m else current_tier
+
+            if new_tier >= 4 and not extra_proxy_injected and extra_proxy_rules:
+                rules.extend(extra_proxy_rules)
+                extra_proxy_injected = True
+            current_tier = new_tier
+
             c_only, c_ignore = extract_directives(stripped[1:])
             if c_only or c_ignore:
                 pending_only = pending_only | c_only
@@ -341,7 +361,9 @@ def parse_tower_ini_inline_ir(
                     level="ERROR",
                     code="E004_BAD_VALUE",
                     message=f"非法 ruleset 行: {stripped}",
-                    loc=SourceLoc(file=rel_file, line=lineno, module="tower-main", tier=current_tier),
+                    loc=SourceLoc(
+                        file=source_label, line=lineno, module="tower-main", tier=current_tier
+                    ),
                 )
             )
             pending_only = frozenset()
@@ -352,13 +374,12 @@ def parse_tower_ini_inline_ir(
         policy = policy.strip()
         target = target.strip()
         if not target.startswith("[]"):
-            # 远程规则集由 router_sim.py 在 stub 模式下模拟，不作为内联规则静态校验
             pending_only = frozenset()
             pending_ignore = frozenset()
             continue
 
         loc = SourceLoc(
-            file=rel_file, line=lineno, module="tower-main", tier=current_tier
+            file=source_label, line=lineno, module="tower-main", tier=current_tier
         )
         try:
             rule = parse_rule_line(
@@ -382,26 +403,85 @@ def parse_tower_ini_inline_ir(
         pending_only = frozenset()
         pending_ignore = frozenset()
 
+    if not extra_proxy_injected and extra_proxy_rules:
+        rules.extend(extra_proxy_rules)
+
     return rules, diags
+
+
+def render_tower_template(
+    profile: ProfileConfig,
+    *,
+    tmpl_path: Path = TOWER_TMPL_FILE,
+    root: Path = ROOT,
+) -> tuple[str, list[Diagnostic]]:
+    """从 subconverter/tower-main.ini.tmpl 按 ProfileConfig 内存渲染塔台模板文本。"""
+    rel_tmpl = (
+        str(tmpl_path.relative_to(root))
+        if tmpl_path.is_relative_to(root)
+        else str(tmpl_path)
+    )
+    if not tmpl_path.exists():
+        return "", [
+            Diagnostic(
+                level="ERROR",
+                code="E007_PROFILE_INVALID",
+                message=f"未找到塔台模板源文件: {rel_tmpl}",
+                loc=SourceLoc(file=rel_tmpl, line=1, module="tower-main", tier=0),
+            )
+        ]
+    tmpl_text = tmpl_path.read_text(encoding="utf-8")
+    return profile.render_template(tmpl_text, template_file=rel_tmpl)
 
 
 def compile_pipeline(
     *,
+    profile_path: Path | str = DEFAULT_PROFILE_FILE,
+    profile: ProfileConfig | None = None,
     source_file: Path = SOURCE_FILE,
     apns_file: Path = APNS_RULES_FILE,
-    tower_ini_file: Path = TOWER_INI_FILE,
+    tower_tmpl_file: Path = TOWER_TMPL_FILE,
     root: Path = ROOT,
 ) -> dict[str, Any]:
-    """执行完整编译流水线：解析 → IR → 语义校验 → 跨客户端方言门禁与降级转译。"""
+    """执行完整编译流水线：加载 Profile → 模板渲染 → IR → 语义校验 → 跨客户端方言门禁。"""
+    all_diags: list[Diagnostic] = []
+
+    if profile is None:
+        profile, prof_diags = load_profile(
+            profile_path, root=root, raise_on_error=False
+        )
+        all_diags.extend(prof_diags)
+        if profile is None:
+            return {
+                "profile": None,
+                "cfg": None,
+                "rendered_tower_base": "",
+                "apns_pure_ir": [],
+                "apns_5223_ir": None,
+                "quic_block_ir": None,
+                "synced_direct_ir": [],
+                "extra_direct_ir": [],
+                "extra_proxy_ir": [],
+                "desktop_process_ir": [],
+                "tower_inline_ir": [],
+                "lowered": {},
+                "diagnostics": all_diags,
+            }
+
     with source_file.open("r", encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh)
 
-    opts = cfg.get("options", {})
-    apns_policy = opts.get("apns_policy_name", "🔔 APNs")
+    apns_policy = profile.policy("apns")
+    direct_policy = profile.policy("direct")
+    proxy_policy = profile.policy("proxy")
 
-    all_diags: list[Diagnostic] = []
+    # 1. 内存渲染 tower-main.ini.tmpl
+    rendered_tower_base, tmpl_diags = render_tower_template(
+        profile, tmpl_path=tower_tmpl_file, root=root
+    )
+    all_diags.extend(tmpl_diags)
 
-    # 1. 解析单一纯规则源 rules/apns.list
+    # 2. 解析单一纯规则源 rules/apns.list
     if not apns_file.exists():
         all_diags.append(
             Diagnostic(
@@ -424,28 +504,54 @@ def compile_pipeline(
         )
         all_diags.extend(parse_diags)
 
-    # 2. 构造派生规则与 security-source.yaml 同步规则 IR
+    # 3. 构造派生规则、security-source.yaml 同步规则与个人扩展规则 IR
     apns_5223_ir = _make_apns_5223_rule(apns_policy)
     quic_block_ir = _make_quic_block_rule()
-    synced_direct_ir = load_synced_direct_ir(source_file, root=root)
-    desktop_process_ir = load_desktop_process_ir(source_file, root=root)
-
-    # 3. 解析 tower-main.ini 生效内联规则流
-    tower_inline_ir, tower_parse_diags = parse_tower_ini_inline_ir(
-        tower_ini_file,
-        apns_rules=apns_pure_ir,
-        synced_direct_rules=synced_direct_ir,
+    base_direct_ir = load_synced_direct_ir(
+        source_file, direct_policy=direct_policy, root=root
+    )
+    extra_direct_ir, ext_d_diags = load_extension_rules(
+        profile.extensions.extra_direct_files,
+        policy=direct_policy,
+        tier=2,
+        module="ext-direct",
         root=root,
     )
-    all_diags.extend(tower_parse_diags)
+    extra_proxy_ir, ext_p_diags = load_extension_rules(
+        profile.extensions.extra_proxy_files,
+        policy=proxy_policy,
+        tier=3,
+        module="ext-proxy",
+        root=root,
+    )
+    all_diags.extend(ext_d_diags)
+    all_diags.extend(ext_p_diags)
 
-    # 4. IR 语义校验 + 安全红线校验
+    synced_direct_ir = base_direct_ir + extra_direct_ir
+    desktop_process_ir = load_desktop_process_ir(source_file, root=root)
+
+    # 4. 解析渲染后 tower-main.ini 生效内联规则流
+    rel_tmpl = (
+        str(tower_tmpl_file.relative_to(root))
+        if tower_tmpl_file.is_relative_to(root)
+        else str(tower_tmpl_file)
+    )
+    tower_inline_ir: list[RuleIR] = []
+    if rendered_tower_base:
+        tower_inline_ir, tower_parse_diags = parse_tower_ini_text_inline_ir(
+            rendered_tower_base,
+            source_label=rel_tmpl,
+            apns_rules=apns_pure_ir,
+            synced_direct_rules=synced_direct_ir,
+            extra_proxy_rules=extra_proxy_ir,
+        )
+        all_diags.extend(tower_parse_diags)
+
+    # 5. IR 语义校验 + 安全红线校验
     all_diags.extend(validate_security_invariants(cfg, apns_pure_ir))
     all_diags.extend(validate_rules(tower_inline_ir))
 
-    # 客户端覆写/守卫模块规则集合（APNs + 5223 补漏 + QUIC 拦截 + 桌面进程直连）
     client_overlay_ir = apns_pure_ir + [apns_5223_ir, quic_block_ir] + desktop_process_ir
-    # 单独验证客户端守卫侧派生规则（跳过与 tower 重复汇报的 apns_pure_ir 单条告警，仅增量检查）
     overlay_diags = validate_rules(client_overlay_ir)
     seen_diag_keys = {(d.level, d.code, d.loc, d.message) for d in all_diags}
     for d in overlay_diags:
@@ -454,14 +560,14 @@ def compile_pipeline(
             seen_diag_keys.add(key)
             all_diags.append(d)
 
-    # 5. 跨客户端方言门禁与降级转译
+    # 6. 跨客户端方言门禁与降级转译
     lowered_by_client: dict[str, dict[str, list[LoweredRule]]] = {}
 
-    # 5a. Subconverter 基线门禁（tower-main.ini 全部内联规则 + APNs 纯规则 + 同步直连规则）
     sub_apns, sub_apns_d = lower_rules_for_client(apns_pure_ir, "subconverter")
     sub_direct, sub_direct_d = lower_rules_for_client(synced_direct_ir, "subconverter")
+    sub_ext_proxy, sub_ext_p_d = lower_rules_for_client(extra_proxy_ir, "subconverter")
     _, sub_tower_d = lower_rules_for_client(tower_inline_ir, "subconverter")
-    for d in sub_apns_d + sub_direct_d + sub_tower_d:
+    for d in sub_apns_d + sub_direct_d + sub_ext_p_d + sub_tower_d:
         key = (d.level, d.code, d.loc, d.message)
         if key not in seen_diag_keys:
             seen_diag_keys.add(key)
@@ -469,9 +575,9 @@ def compile_pipeline(
     lowered_by_client["subconverter"] = {
         "apns": sub_apns,
         "synced_direct": sub_direct,
+        "extra_proxy": sub_ext_proxy,
     }
 
-    # 5b. 各运行端方言门禁与转译（Surge / Egern / Shadowrocket / Stash / Mihomo / Mihomo Desktop）
     for client_name in (
         "surge",
         "egern",
@@ -495,11 +601,15 @@ def compile_pipeline(
         }
 
     return {
+        "profile": profile,
         "cfg": cfg,
+        "rendered_tower_base": rendered_tower_base,
         "apns_pure_ir": apns_pure_ir,
         "apns_5223_ir": apns_5223_ir,
         "quic_block_ir": quic_block_ir,
         "synced_direct_ir": synced_direct_ir,
+        "extra_direct_ir": extra_direct_ir,
+        "extra_proxy_ir": extra_proxy_ir,
         "desktop_process_ir": desktop_process_ir,
         "tower_inline_ir": tower_inline_ir,
         "lowered": lowered_by_client,
@@ -539,7 +649,6 @@ def build_mihomo_dns_dict(cfg: dict) -> dict:
     )
 
     policy: dict[str, Any] = {}
-    # 首位锁死 APNs 走海外加密 DNS，防止被下方 apple-cn 误截走
     for d in apns_proxy_domains:
         policy[to_clash_policy_key(d)] = list(dns["proxy_doh"])
     for d in system_domains:
@@ -568,10 +677,12 @@ def build_mihomo_dns_dict(cfg: dict) -> dict:
     }
 
 
-def build_egern(cfg: dict) -> str:
+def build_egern(cfg: dict, profile: ProfileConfig) -> str:
     dns = cfg["dns"]
     opts = cfg.get("options", {})
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
+    mod_name, mod_desc, mod_author = profile.module_meta("security", "egern")
+
     bypass = dedup(cfg["bank_gov_domains"] + cfg["carrier_auth_domains"])
     real_ip = dedup(
         cfg["lan_domains"]
@@ -630,9 +741,9 @@ def build_egern(cfg: dict) -> str:
     return (
         f"{BANNER}\n"
         "# Egern Profile/界面必核项（模块规范不包含顶层隧道与协议开关）：ipv6: true / block_quic: true / include_all_networks: true / include_apns: true / include_local_networks: false / include_cellular_services: false\n"
-        "name: 安全 DNS 与防白屏底座（大陆弱网零泄露版）\n"
-        "description: DoH+DoT 竞速，APNs 强制海外加密解析与 MITM 排除，苹果本地 DNS 缩窄防误伤，银行/政务绕过隧道\n"
-        "author: Custom\n\n"
+        f"name: {mod_name}\n"
+        f"description: {mod_desc}\n"
+        f"author: {mod_author}\n\n"
         "bypass_tunnel_proxy:\n"
         f"{yaml_list(bypass, indent=2, quote=True)}\n\n"
         "real_ip_domains:\n"
@@ -657,10 +768,13 @@ def build_egern(cfg: dict) -> str:
     )
 
 
-def build_egern_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
+def build_egern_apns_guard(
+    cfg: dict, lowered_apns: list[LoweredRule], profile: ProfileConfig
+) -> str:
     opts = cfg.get("options", {})
-    default_policy = opts.get("apns_policy_name", "🔔 APNs")
+    default_policy = profile.policy("apns")
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
+    mod_name, mod_desc, mod_author = profile.module_meta("apns", "egern")
 
     rule_blocks = [
         render_egern_yaml(r, policy_override="{{{APNS_POLICY}}}", indent=2)
@@ -671,9 +785,9 @@ def build_egern_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
         f"{APNS_BANNER}\n"
         f"# 独立挂载说明：默认配合本仓库主配置使用「{default_policy}」策略组；\n"
         "# 若独立挂载至第三方机场配置（无该策略组），请在 Egern 模块参数的 compat_arguments 中将 APNS_POLICY 改为 PROXY（或目标代理组名），避免找不到策略组报错。\n"
-        "name: APNs 推送独立接管与防误杀守卫\n"
-        "description: 由 rules/apns.list 自动编译，置顶接管 APNs 域名/专用网段及 17.0.0.0/8:5223 纯 IP 补漏，并排除 MITM\n"
-        "author: Custom\n"
+        f"name: {mod_name}\n"
+        f"description: {mod_desc}\n"
+        f"author: {mod_author}\n"
         "compat_arguments:\n"
         f'  APNS_POLICY: "{default_policy}"\n'
         f'compat_arguments_desc: "默认指向主配置「{default_policy}」独立 fallback 策略组；独立挂载至第三方机场配置时请改为 PROXY（或对应策略组名）"\n\n'
@@ -734,9 +848,10 @@ def build_mihomo(cfg: dict, lowered_quic: list[LoweredRule]) -> str:
     )
 
 
-def build_mihomo_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
-    opts = cfg.get("options", {})
-    policy = opts.get("apns_policy_name", "🔔 APNs")
+def build_mihomo_apns_guard(
+    lowered_apns: list[LoweredRule], profile: ProfileConfig
+) -> str:
+    policy = profile.policy("apns")
     rules = [render_classical(r) for r in lowered_apns]
 
     return (
@@ -753,10 +868,12 @@ def build_mihomo_desktop_js(
     lowered_apns: list[LoweredRule],
     lowered_quic: list[LoweredRule],
     lowered_proc: list[LoweredRule],
+    profile: ProfileConfig,
 ) -> str:
     opts = cfg.get("options", {})
     ipv6_flag = bool_str(opts.get("ipv6", True))
-    apns_policy = opts.get("apns_policy_name", "🔔 APNs")
+    apns_policy = profile.policy("apns")
+    proxy_policy = profile.policy("proxy")
     dns_dict = build_mihomo_dns_dict(cfg)
     desktop = cfg.get("desktop_tun_bypass", {})
     strict_route = bool_str(desktop.get("strict_route", True))
@@ -767,6 +884,11 @@ def build_mihomo_desktop_js(
     ]
     quic_rules = [render_classical(r) for r in lowered_quic]
     proc_rules = [render_classical(r) for r in lowered_proc]
+
+    if proxy_policy == "PROXY":
+        fallback_candidates = '[defaultPolicy, "PROXY"]'
+    else:
+        fallback_candidates = f'[defaultPolicy, "PROXY", {json.dumps(proxy_policy, ensure_ascii=False)}]'
 
     dns_json = json.dumps(dns_dict, ensure_ascii=False, indent=2).replace("\n", "\n  ")
     cidrs_json = json.dumps(exclude_cidrs, ensure_ascii=False, indent=2).replace(
@@ -786,6 +908,8 @@ def build_mihomo_desktop_js(
         DESKTOP_JS_TEMPLATE.replace("__JS_BANNER__", JS_BANNER)
         .replace("__IPV6__", ipv6_flag)
         .replace("__APNS_POLICY__", apns_policy)
+        .replace("__PROXY_POLICY__", proxy_policy)
+        .replace("__FALLBACK_CANDIDATES__", fallback_candidates)
         .replace("__DNS_JSON__", dns_json)
         .replace("__STRICT_ROUTE__", strict_route)
         .replace("__EXCLUDE_CIDRS__", cidrs_json)
@@ -795,12 +919,15 @@ def build_mihomo_desktop_js(
     )
 
 
-def build_stash(cfg: dict, lowered_quic: list[LoweredRule]) -> str:
+def build_stash(
+    cfg: dict, lowered_quic: list[LoweredRule], profile: ProfileConfig
+) -> str:
     dns = cfg["dns"]
     opts = cfg.get("options", {})
     ipv6_flag = bool_str(opts.get("ipv6", True))
     dns_ipv6 = bool_str(opts.get("prefer_ipv6", False))
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
+    mod_name, mod_desc, _ = profile.module_meta("security", "stash")
 
     real_ip = dedup(
         cfg["lan_domains"]
@@ -832,8 +959,8 @@ def build_stash(cfg: dict, lowered_quic: list[LoweredRule]) -> str:
 
     return (
         f"{BANNER}\n"
-        "name: 安全 DNS 与防白屏底座（弱网优化版）\n"
-        "desc: IPv6 启用+IPv4 优先、代理侧非 CN QUIC 拦截、APNs 远端解析与 MITM 排除、银行与政务真实 IP 放行\n\n"
+        f"name: {mod_name}\n"
+        f"desc: {mod_desc}\n\n"
         f"ipv6: {ipv6_flag}\n\n"
         "http:\n"
         "  mitm:\n"
@@ -857,10 +984,13 @@ def build_stash(cfg: dict, lowered_quic: list[LoweredRule]) -> str:
     )
 
 
-def build_stash_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
+def build_stash_apns_guard(
+    cfg: dict, lowered_apns: list[LoweredRule], profile: ProfileConfig
+) -> str:
     opts = cfg.get("options", {})
-    policy = opts.get("apns_policy_name", "🔔 APNs")
+    policy = profile.policy("apns")
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
+    mod_name, mod_desc, _ = profile.module_meta("apns", "stash")
 
     rules = [render_classical(r) for r in lowered_apns]
 
@@ -868,8 +998,8 @@ def build_stash_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
         f"{APNS_BANNER}\n"
         f"# 独立挂载说明：兼容 Stash 3.x / 5.x，默认指向主配置「{policy}」独立 fallback 策略组；\n"
         f"# 若独立挂载至第三方机场配置（无该策略组），请将下方所有「{policy}」替换为 PROXY（或目标策略组名），避免找不到策略组导致覆写加载报错。\n"
-        "name: APNs 推送独立接管与防误杀守卫\n"
-        "desc: 由 rules/apns.list 自动编译，置顶接管 APNs 域名/专用网段与 17.0.0.0/8:5223 纯 IP 补漏并首位排除 MITM\n\n"
+        f"name: {mod_name}\n"
+        f"desc: {mod_desc}\n\n"
         "http:\n"
         "  mitm:\n"
         f'    - "-{mitm_exclude}"\n\n'
@@ -878,7 +1008,7 @@ def build_stash_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
     )
 
 
-def build_surge(cfg: dict) -> str:
+def build_surge(cfg: dict, profile: ProfileConfig) -> str:
     dns = cfg["dns"]
     opts = cfg.get("options", {})
     ipv6_flag = bool_str(opts.get("ipv6", True))
@@ -889,6 +1019,7 @@ def build_surge(cfg: dict) -> str:
     inc_local = bool_str(opts.get("include_local_networks", False))
     inc_cell = bool_str(opts.get("include_cellular_services", False))
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
+    mod_name, mod_desc, _ = profile.module_meta("security", "surge")
 
     skip_proxy = dedup(
         ["127.0.0.1"]
@@ -920,8 +1051,8 @@ def build_surge(cfg: dict) -> str:
     output = (
         f"{BANNER}\n"
         "# Surge 禁区提示：严禁在主配置 [SSID Setting] 中将 suspend = true 与 include-all-networks = true 混用。\n"
-        "#!name=安全 DNS 与防白屏底座（弱网优化版）\n"
-        "#!desc=IPv6 启用、代理侧禁 QUIC、禁用 UDP 降级直连、缩窄苹果本地 [Host]、MITM 首位排除 push.apple.com\n\n"
+        f"#!name={mod_name}\n"
+        f"#!desc={mod_desc}\n\n"
         "[General]\n"
         f"ipv6 = {ipv6_flag}\n"
         "ipv6-vif = auto\n"
@@ -956,10 +1087,13 @@ def build_surge(cfg: dict) -> str:
     return output
 
 
-def build_surge_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
+def build_surge_apns_guard(
+    cfg: dict, lowered_apns: list[LoweredRule], profile: ProfileConfig
+) -> str:
     opts = cfg.get("options", {})
-    default_policy = opts.get("apns_policy_name", "🔔 APNs")
+    default_policy = profile.policy("apns")
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
+    mod_name, mod_desc, _ = profile.module_meta("apns", "surge")
 
     rules = [
         render_classical(r, policy_override="{{{APNS_POLICY}}}") for r in lowered_apns
@@ -969,8 +1103,8 @@ def build_surge_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
         f"{APNS_BANNER}\n"
         f"# 独立挂载说明：默认配合本仓库主配置使用「{default_policy}」独立 fallback 策略组；\n"
         "# 若独立挂载至第三方机场配置（无该策略组），请在 Surge 模块参数界面将 APNS_POLICY 改为 PROXY（或目标代理组名），避免加载报错。\n"
-        "#!name=APNs 推送独立接管与防误杀守卫\n"
-        "#!desc=由 rules/apns.list 自动编译，置顶接管 APNs 域名/专用网段与 17.0.0.0/8:5223 纯 IP 补漏，并在 MITM 首位排除 *.push.apple.com\n"
+        f"#!name={mod_name}\n"
+        f"#!desc={mod_desc}\n"
         f"#!arguments=APNS_POLICY:{default_policy}\n"
         f"#!arguments-desc=默认指向主配置「{default_policy}」策略组；独立挂载至第三方机场配置时，请在此参数改为 PROXY（或对应策略组名）\n\n"
         "[Rule]\n"
@@ -981,7 +1115,7 @@ def build_surge_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
     )
 
 
-def build_shadowrocket(cfg: dict) -> str:
+def build_shadowrocket(cfg: dict, profile: ProfileConfig) -> str:
     dns = cfg["dns"]
     opts = cfg.get("options", {})
     ipv6_flag = bool_str(opts.get("ipv6", True))
@@ -995,6 +1129,7 @@ def build_shadowrocket(cfg: dict) -> str:
     inc_cell = bool_str(opts.get("include_cellular_services", False))
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
     no_h3 = bool(opts.get("shadowrocket_no_h3", True))
+    mod_name, mod_desc, _ = profile.module_meta("security", "shadowrocket")
 
     skip_proxy = dedup(
         cfg["lan_cidrs"]
@@ -1026,8 +1161,8 @@ def build_shadowrocket(cfg: dict) -> str:
     return (
         f"{BANNER}\n"
         "# App 界面必核项：小火箭需同步在 App 内「设置 → 隧道」手动开启「包括所有网络 / 包括 APNs / 强制路由」（保持「包括本地网络」与「包括蜂窝服务」关闭）。\n"
-        "#!name=安全 DNS 与防白屏底座（弱网优化版）\n"
-        "#!desc=IPv6 启用+IPv4 优先、代理侧禁 QUIC、全网与 APNs 接管、缩窄苹果本地 [Host]、MITM 首位排除 push.apple.com\n\n"
+        f"#!name={mod_name}\n"
+        f"#!desc={mod_desc}\n\n"
         "[General]\n"
         f"ipv6 = {ipv6_flag}\n"
         f"prefer-ipv6 = {prefer_ipv6}\n"
@@ -1052,10 +1187,13 @@ def build_shadowrocket(cfg: dict) -> str:
     )
 
 
-def build_shadowrocket_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
+def build_shadowrocket_apns_guard(
+    cfg: dict, lowered_apns: list[LoweredRule], profile: ProfileConfig
+) -> str:
     opts = cfg.get("options", {})
-    policy = opts.get("apns_policy_name", "🔔 APNs")
+    policy = profile.policy("apns")
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
+    mod_name, mod_desc, _ = profile.module_meta("apns", "shadowrocket")
 
     rules = [render_classical(r) for r in lowered_apns]
 
@@ -1063,8 +1201,8 @@ def build_shadowrocket_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) ->
         f"{APNS_BANNER}\n"
         f"# 独立挂载说明：默认配合本仓库主配置使用「{policy}」独立 fallback 策略组；\n"
         f"# 若独立挂载至第三方机场配置（无该策略组），请将下方所有「{policy}」替换为 PROXY（或目标代理组名），避免找不到策略组导致加载报错。\n"
-        "#!name=APNs 推送独立接管与防误杀守卫\n"
-        "#!desc=由 rules/apns.list 自动编译，置顶接管 APNs 域名/专用网段与 17.0.0.0/8:5223 纯 IP 补漏，并在 MITM 首位排除 *.push.apple.com\n\n"
+        f"#!name={mod_name}\n"
+        f"#!desc={mod_desc}\n\n"
         "[Rule]\n"
         + "\n".join(rules)
         + "\n\n"
@@ -1082,63 +1220,71 @@ def replace_sync_block(
     )
     if not pattern.search(content):
         raise RuntimeError(
-            f"{TOWER_INI_FILE.relative_to(ROOT)} 中缺少同步锚点:\n"
-            f"  {start_marker}\n  {end_marker}"
+            f"塔台模板中缺少同步锚点:\n  {start_marker}\n  {end_marker}"
         )
     return pattern.sub(lambda m: f"{m.group(1)}{block}{m.group(3)}", content, count=1)
 
 
 def render_synced_tower_ini(
+    rendered_tower_base: str,
     lowered_apns: list[LoweredRule],
     lowered_direct: list[LoweredRule],
-    *,
-    ini_path: Path = TOWER_INI_FILE,
+    lowered_extra_proxy: list[LoweredRule] = (),
 ) -> str:
-    if not ini_path.exists():
-        raise FileNotFoundError(f"未找到塔台模板文件: {ini_path}")
-
-    content = ini_path.read_text(encoding="utf-8")
     apns_block = "\n".join(render_subconverter_ruleset(r) for r in lowered_apns)
-    updated = replace_sync_block(content, APNS_START_MARKER, APNS_END_MARKER, apns_block)
-
-    bank_block = "\n".join(render_subconverter_ruleset(r) for r in lowered_direct)
-    return replace_sync_block(updated, TOWER_START_MARKER, TOWER_END_MARKER, bank_block)
-
-
-def sync_tower_ini(
-    lowered_apns: list[LoweredRule],
-    lowered_direct: list[LoweredRule],
-    *,
-    ini_path: Path = TOWER_INI_FILE,
-) -> None:
-    updated = render_synced_tower_ini(lowered_apns, lowered_direct, ini_path=ini_path)
-    ini_path.write_text(updated, encoding="utf-8", newline="\n")
-    print(
-        f"Synced:    {ini_path.relative_to(ROOT)} "
-        f"(APNs={len(lowered_apns)} rules, Bank/Carrier/Direct={len(lowered_direct)} rules)"
+    updated = replace_sync_block(
+        rendered_tower_base, APNS_START_MARKER, APNS_END_MARKER, apns_block
     )
 
+    bank_block = "\n".join(render_subconverter_ruleset(r) for r in lowered_direct)
+    updated = replace_sync_block(
+        updated, TOWER_START_MARKER, TOWER_END_MARKER, bank_block
+    )
 
-def rewrite_self_raw_urls(content: str, release_ref: str | None) -> tuple[str, int]:
-    """仅重写指向本仓库自身的 GitHub Raw URL 分支段（/main/ -> /<release_ref>/）。"""
+    if lowered_extra_proxy:
+        extra_block = (
+            "; 10b. 个人附加代理规则（由 profile.yaml extensions.extra_proxy_files 注入）\n"
+            + "\n".join(render_subconverter_ruleset(r) for r in lowered_extra_proxy)
+            + "\n\n"
+        )
+        tier4_anchor = "; ==================== 第 4 级"
+        if tier4_anchor in updated:
+            updated = updated.replace(tier4_anchor, extra_block + tier4_anchor, 1)
+        else:
+            updated = updated.rstrip("\n") + "\n\n" + extra_block
+
+    return updated
+
+
+def rewrite_self_raw_urls(
+    content: str,
+    release_ref: str | None,
+    *,
+    profile: ProfileConfig | None = None,
+) -> tuple[str, int]:
+    """仅重写指向当前 Profile 仓库自身的 GitHub Raw URL 分支段（绝不误改第三方源）。"""
     if not release_ref:
         return content, 0
-    ref = release_ref.strip("/")
-    return SELF_RAW_URL_RE.subn(rf"\g<1>{ref}/", content)
+    if profile is None:
+        profile, _ = load_profile(DEFAULT_PROFILE_FILE, raise_on_error=True)
+    assert profile is not None
+    return profile.rewrite_self_raw_urls(content, release_ref)
 
 
 def build_mrs_rule_sets(result: dict[str, Any]) -> dict[str, list[RuleIR]]:
     """从统一 IR 按本地模块语义组装 Mihomo .mrs 分桶输入集合。"""
     cfg = result["cfg"]
+    profile: ProfileConfig = result["profile"]
+    direct_policy = profile.policy("direct")
+
     apns_group: list[RuleIR] = list(result["apns_pure_ir"]) + [result["apns_5223_ir"]]
 
-    # 安全直连集合：bank/carrier/cn_extra 域名 + captive.apple.com + 私有/局域网 CIDR + 桌面进程（残余跳过）
     security_direct: list[RuleIR] = list(result["synced_direct_ir"])
     security_direct.append(
         RuleIR(
             rule_type=RuleType.DOMAIN,
             value="captive.apple.com",
-            policy="🎯 全球直连",
+            policy=direct_policy,
             loc=SourceLoc("source/security-source.yaml", 67, "security-source", 2),
         )
     )
@@ -1151,7 +1297,7 @@ def build_mrs_rule_sets(result: dict[str, Any]) -> dict[str, list[RuleIR]]:
             RuleIR(
                 rule_type=rt,
                 value=cidr,
-                policy="🎯 全球直连",
+                policy=direct_policy,
                 options=("no-resolve",),
                 loc=SourceLoc("source/security-source.yaml", 190, "security-source", 5),
             )
@@ -1161,6 +1307,186 @@ def build_mrs_rule_sets(result: dict[str, Any]) -> dict[str, list[RuleIR]]:
     return {
         "apns": apns_group,
         "security-direct": security_direct,
+    }
+
+
+def collect_artifact_metadata(
+    profile: ProfileConfig,
+    *,
+    root: Path = ROOT,
+) -> dict[str, Any]:
+    """返回结构化产物与分桶元数据（供 render_readme.py 直接消费，禁止用正则猜文件）。"""
+    result = compile_pipeline(profile=profile, root=root)
+    diags: list[Diagnostic] = result["diagnostics"]
+    errors = [d for d in diags if d.level == "ERROR"]
+    if errors:
+        msg = "; ".join(f"{d.code} {d.loc.file}:{d.loc.line} - {d.message}" for d in errors)
+        raise RuntimeError(f"编译校验失败，无法收集产物元数据: {msg}")
+
+    lowered = result["lowered"]
+    ir_rule_count = len(result["tower_inline_ir"]) + len(result["desktop_process_ir"]) + 2
+
+    client_file_specs: dict[str, list[dict[str, Any]]] = {
+        "egern": [
+            {
+                "path": "modules/egern/security-base.yaml",
+                "role": "安全底座（DNS / 防白屏 / MITM 排除）",
+                "rule_count": None,
+            },
+            {
+                "path": "modules/egern/apns-guard.yaml",
+                "role": "APNs 守卫（置顶 + 5223 补漏 + compat_arguments）",
+                "rule_count": len(lowered["egern"]["apns"]),
+            },
+        ],
+        "mihomo": [
+            {
+                "path": "modules/mihomo/security-override.yaml",
+                "role": "安全底座（零泄露 DNS + 非 CN QUIC 拦截）",
+                "rule_count": len(lowered["mihomo"]["quic"]),
+            },
+            {
+                "path": "modules/mihomo/apns-guard.yaml",
+                "role": "APNs 守卫（+rules 前置 + 5223 补漏）",
+                "rule_count": len(lowered["mihomo"]["apns"]),
+            },
+        ],
+        "mihomo_desktop": [
+            {
+                "path": "modules/mihomo/desktop-override.js",
+                "role": "桌面全局扩展（DNS + APNs + QUIC + TUN 旁路 + 进程直连）",
+                "rule_count": (
+                    len(lowered["mihomo_desktop"]["apns"])
+                    + len(lowered["mihomo_desktop"]["quic"])
+                    + len(lowered["mihomo_desktop"]["process"])
+                ),
+            },
+        ],
+        "stash": [
+            {
+                "path": "modules/stash/security-base.stoverride",
+                "role": "安全底座（DNS + 非 CN QUIC 拦截 + MITM 排除）",
+                "rule_count": len(lowered["stash"]["quic"]),
+            },
+            {
+                "path": "modules/stash/apns-guard.stoverride",
+                "role": "APNs 守卫（置顶 + 5223 补漏 + MITM 排除）",
+                "rule_count": len(lowered["stash"]["apns"]),
+            },
+        ],
+        "surge": [
+            {
+                "path": "modules/surge/security-base.sgmodule",
+                "role": "安全底座（DNS / QUIC / 全网与 APNs 接管）",
+                "rule_count": None,
+            },
+            {
+                "path": "modules/surge/apns-guard.sgmodule",
+                "role": "APNs 守卫（#!arguments + 5223 补漏）",
+                "rule_count": len(lowered["surge"]["apns"]),
+            },
+        ],
+        "shadowrocket": [
+            {
+                "path": "modules/shadowrocket/security-base.module",
+                "role": "安全底座（DNS / QUIC / 隧道参数与防白屏）",
+                "rule_count": None,
+            },
+            {
+                "path": "modules/shadowrocket/apns-guard.module",
+                "role": "APNs 守卫（置顶 + 5223 补漏 + MITM 排除）",
+                "rule_count": len(lowered["shadowrocket"]["apns"]),
+            },
+        ],
+    }
+
+    core_artifacts = [
+        {
+            "label": "塔台 / Subconverter 主模板",
+            "path": "subconverter/tower-main.ini",
+            "role": f"5 级分流主模板（含独立 `{profile.policy('apns')}` fallback 组）",
+            "rule_count": len(result["tower_inline_ir"]),
+            "subscribe_url": profile.repo.raw_url("subconverter/tower-main.ini"),
+            "import_note": "供塔台 / Subconverter 拉取导出各端完整主配置",
+        },
+        {
+            "label": "单一 APNs 纯规则源",
+            "path": "rules/apns.list",
+            "role": "全端复用无策略名纯规则源（域名 + 5 段 Push CIDR）",
+            "rule_count": len(result["apns_pure_ir"]),
+            "subscribe_url": profile.repo.raw_url("rules/apns.list"),
+            "import_note": "可独立作为 rule-set 引用；5223 补漏由各端 apns-guard 注入",
+        },
+    ]
+
+    client_artifacts: list[dict[str, Any]] = []
+    for target in profile.targets:
+        files = []
+        for spec in client_file_specs.get(target.id, []):
+            files.append(
+                {
+                    **spec,
+                    "subscribe_url": profile.repo.raw_url(spec["path"]),
+                }
+            )
+        client_artifacts.append(
+            {
+                "id": target.id,
+                "label": target.label,
+                "import_note": target.import_note,
+                "files": files,
+            }
+        )
+
+    mrs_rule_sets = build_mrs_rule_sets(result)
+    mrs_artifacts: list[dict[str, Any]] = []
+    mrs_usage_notes = {
+        ("apns", "domain"): f"指向 `{profile.policy('apns')}`；5223 复合补漏仍由 `apns-guard.yaml` 承接",
+        ("apns", "ipcidr"): f"指向 `{profile.policy('apns')}`，务必搭配 `no-resolve`；残余 `AND` 规则由守卫模块承接",
+        ("security-direct", "domain"): f"指向 `{profile.policy('direct')}`（银行/政务/一键登录/高敏直连域）",
+        ("security-direct", "ipcidr"): f"指向 `{profile.policy('direct')}`，务必搭配 `no-resolve`；桌面进程规则由 `desktop-override.js` 承接",
+    }
+    for group_name, rules in mrs_rule_sets.items():
+        buckets = bucket_rules_for_mrs(rules)
+        skipped_types = sorted({r.rule_type.value for r in buckets.skipped})
+        if buckets.domain:
+            rel_mrs = f"mrs/{group_name}-domain.mrs"
+            mrs_artifacts.append(
+                {
+                    "path": rel_mrs,
+                    "group": group_name,
+                    "behavior": "domain",
+                    "rule_count": len(buckets.domain),
+                    "skipped_count": len(buckets.skipped),
+                    "skipped_types": skipped_types,
+                    "release_url": profile.repo.raw_url(rel_mrs, ref="release"),
+                    "usage_note": mrs_usage_notes.get((group_name, "domain"), ""),
+                }
+            )
+        if buckets.ipcidr:
+            rel_mrs = f"mrs/{group_name}-ipcidr.mrs"
+            mrs_artifacts.append(
+                {
+                    "path": rel_mrs,
+                    "group": group_name,
+                    "behavior": "ipcidr",
+                    "rule_count": len(buckets.ipcidr),
+                    "skipped_count": len(buckets.skipped),
+                    "skipped_types": skipped_types,
+                    "release_url": profile.repo.raw_url(rel_mrs, ref="release"),
+                    "usage_note": mrs_usage_notes.get((group_name, "ipcidr"), ""),
+                }
+            )
+
+    return {
+        "repo_slug": profile.repo.slug,
+        "subscribe_ref": profile.repo.subscribe_ref,
+        "ir_rule_count": ir_rule_count,
+        "target_count": len(profile.targets),
+        "module_count": sum(len(c["files"]) for c in client_artifacts),
+        "core_artifacts": core_artifacts,
+        "client_artifacts": client_artifacts,
+        "mrs_artifacts": mrs_artifacts,
     }
 
 
@@ -1213,7 +1539,6 @@ def write_manifest(
         if not file_path.is_file():
             continue
         rel = file_path.relative_to(dist_dir)
-        # 排除隐藏目录（如 .mrs-src/）与 manifest.json 自身
         if any(part.startswith(".") for part in rel.parts) or rel.as_posix() == "manifest.json":
             continue
         rel_posix = rel.as_posix()
@@ -1286,7 +1611,12 @@ def format_diagnostic(diag: Diagnostic, *, github_actions: bool) -> str:
     )
     if github_actions:
         gh_level = "error" if diag.level == "ERROR" else "warning"
-        msg = f"{diag.message}{related}".replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        msg = (
+            f"{diag.message}{related}"
+            .replace("%", "%25")
+            .replace("\r", "%0D")
+            .replace("\n", "%0A")
+        )
         return f"::{gh_level} file={diag.loc.file},line={diag.loc.line},title={diag.code}::{msg}"
     return (
         f"[{diag.level}] {diag.code} {diag.loc.file}:{diag.loc.line} "
@@ -1296,12 +1626,23 @@ def format_diagnostic(diag: Diagnostic, *, github_actions: bool) -> str:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="分流规则编译器：解析 → IR → 语义校验 → 跨客户端方言门禁 → 多端渲染"
+        description="分流规则编译器：profile.yaml → 模板渲染 → IR → 语义校验 → 跨客户端方言门禁 → 多端渲染"
+    )
+    parser.add_argument(
+        "--profile",
+        type=Path,
+        default=DEFAULT_PROFILE_FILE,
+        help="个人拓扑配置文件路径（默认 profile.yaml）",
     )
     parser.add_argument(
         "--check-only",
         action="store_true",
         help="仅执行解析、语义校验与全端方言门禁，不覆写任何产物文件",
+    )
+    parser.add_argument(
+        "--check-sync",
+        action="store_true",
+        help="在内存完成编译与渲染后，逐字节校验工作区 subconverter/tower-main.ini 与全部 11 份 modules/* 是否与当前模板/配置同步（绝不覆写磁盘）",
     )
     parser.add_argument(
         "--strict",
@@ -1312,12 +1653,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--dist-dir",
         type=Path,
         default=None,
-        help="将全部可订阅产物装配到自包含发布目录（如 dist/），不修改源码工作区",
+        help="将全部可订阅产物装配到自包含发布目录（如 dist/），绝不修改源码工作区",
     )
     parser.add_argument(
         "--release-ref",
         default=None,
-        help="配合 --dist-dir 使用：将产物中指向本仓库自身的 Raw URL 分支段重写为指定 ref（如 release）",
+        help="配合 --dist-dir 使用：将产物中指向当前 Profile 仓库自身的 Raw URL 分支段重写为指定 ref（如 release）",
     )
     parser.add_argument(
         "--emit-mrs-src",
@@ -1347,7 +1688,7 @@ def main(argv: list[str] | None = None) -> int:
         finalize_manifest(dist_target)
         return 0
 
-    result = compile_pipeline()
+    result = compile_pipeline(profile_path=args.profile)
     diags: list[Diagnostic] = result["diagnostics"]
 
     errors = [d for d in diags if d.level == "ERROR"]
@@ -1365,7 +1706,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    if args.check_only:
+    if args.check_only and not args.check_sync:
         total_rules = len(result["tower_inline_ir"]) + len(result["desktop_process_ir"]) + 2
         print(
             f"Check PASSED: {total_rules} IR rules validated across "
@@ -1374,12 +1715,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    profile: ProfileConfig = result["profile"]
     cfg = result["cfg"]
     lowered = result["lowered"]
 
     rel_outputs: dict[str, str] = {
         # 6 份升级后的基础安全底座
-        "modules/egern/security-base.yaml": build_egern(cfg),
+        "modules/egern/security-base.yaml": build_egern(cfg, profile),
         "modules/mihomo/security-override.yaml": build_mihomo(
             cfg, lowered["mihomo"]["quic"]
         ),
@@ -1388,29 +1730,79 @@ def main(argv: list[str] | None = None) -> int:
             lowered["mihomo_desktop"]["apns"],
             lowered["mihomo_desktop"]["quic"],
             lowered["mihomo_desktop"]["process"],
+            profile,
         ),
         "modules/stash/security-base.stoverride": build_stash(
-            cfg, lowered["stash"]["quic"]
+            cfg, lowered["stash"]["quic"], profile
         ),
-        "modules/surge/security-base.sgmodule": build_surge(cfg),
-        "modules/shadowrocket/security-base.module": build_shadowrocket(cfg),
+        "modules/surge/security-base.sgmodule": build_surge(cfg, profile),
+        "modules/shadowrocket/security-base.module": build_shadowrocket(cfg, profile),
         # 5 份独立解耦 APNs 守卫模块
         "modules/egern/apns-guard.yaml": build_egern_apns_guard(
-            cfg, lowered["egern"]["apns"]
+            cfg, lowered["egern"]["apns"], profile
         ),
         "modules/mihomo/apns-guard.yaml": build_mihomo_apns_guard(
-            cfg, lowered["mihomo"]["apns"]
+            lowered["mihomo"]["apns"], profile
         ),
         "modules/stash/apns-guard.stoverride": build_stash_apns_guard(
-            cfg, lowered["stash"]["apns"]
+            cfg, lowered["stash"]["apns"], profile
         ),
         "modules/surge/apns-guard.sgmodule": build_surge_apns_guard(
-            cfg, lowered["surge"]["apns"]
+            cfg, lowered["surge"]["apns"], profile
         ),
         "modules/shadowrocket/apns-guard.module": build_shadowrocket_apns_guard(
-            cfg, lowered["shadowrocket"]["apns"]
+            cfg, lowered["shadowrocket"]["apns"], profile
         ),
     }
+
+    tower_rendered = render_synced_tower_ini(
+        result["rendered_tower_base"],
+        lowered["subconverter"]["apns"],
+        lowered["subconverter"]["synced_direct"],
+        lowered["subconverter"]["extra_proxy"],
+    )
+
+    if args.check_sync:
+        expected_workspace: dict[str, str] = {
+            "subconverter/tower-main.ini": tower_rendered,
+            **rel_outputs,
+        }
+        stale: list[tuple[str, str]] = []
+        for rel_path, expected_text in expected_workspace.items():
+            disk_path = ROOT / rel_path
+            expected_bytes = expected_text.encode("utf-8")
+            if not disk_path.exists():
+                stale.append((rel_path, "missing on disk"))
+                continue
+            actual_bytes = disk_path.read_bytes()
+            if actual_bytes != expected_bytes:
+                stale.append((rel_path, "content differs from rendered output"))
+
+        if stale:
+            print(
+                f"Sync check FAILED: {len(stale)}/{len(expected_workspace)} workspace artifact(s) out of sync:",
+                file=sys.stderr,
+            )
+            for rel_path, reason in stale:
+                print(f"  - {rel_path} ({reason})", file=sys.stderr)
+                if gh_actions:
+                    print(
+                        f"::error file={rel_path},title=ARTIFACT_OUT_OF_SYNC::"
+                        f"{rel_path} 与当前模板/配置渲染结果不一致（{reason}），请运行 python3 scripts/build_modules.py 同步。",
+                        file=sys.stderr,
+                    )
+            print(
+                "请运行 `python3 scripts/build_modules.py` 刷新工作区产物。",
+                file=sys.stderr,
+            )
+            return 1
+
+        print(
+            f"Sync check PASSED: all {len(expected_workspace)} workspace artifacts "
+            f"(subconverter/tower-main.ini + {len(rel_outputs)} modules) are up to date "
+            f"(profile={profile.repo.slug})."
+        )
+        return 0
 
     # 模式 A：指定 --dist-dir 时，装配自包含发布目录（绝不改动源码工作区）
     if args.dist_dir is not None:
@@ -1419,28 +1811,22 @@ def main(argv: list[str] | None = None) -> int:
         total_rewrites = 0
 
         for rel_path, content in rel_outputs.items():
-            rewritten, n_rw = rewrite_self_raw_urls(content, args.release_ref)
+            rewritten, n_rw = profile.rewrite_self_raw_urls(content, args.release_ref)
             total_rewrites += n_rw
             out_path = dist_dir / rel_path
             out_path.parent.mkdir(parents=True, exist_ok=True)
             out_path.write_text(rewritten, encoding="utf-8", newline="\n")
             print(f"Dist file: {rel_path}")
 
-        # 拷贝纯规则源 rules/apns.list
         apns_txt = APNS_RULES_FILE.read_text(encoding="utf-8")
-        apns_txt, n_rw = rewrite_self_raw_urls(apns_txt, args.release_ref)
+        apns_txt, n_rw = profile.rewrite_self_raw_urls(apns_txt, args.release_ref)
         total_rewrites += n_rw
         dist_apns = dist_dir / "rules" / "apns.list"
         dist_apns.parent.mkdir(parents=True, exist_ok=True)
         dist_apns.write_text(apns_txt, encoding="utf-8", newline="\n")
         print("Dist file: rules/apns.list")
 
-        # 输出同步后的 subconverter/tower-main.ini
-        tower_txt = render_synced_tower_ini(
-            lowered["subconverter"]["apns"],
-            lowered["subconverter"]["synced_direct"],
-        )
-        tower_txt, n_rw = rewrite_self_raw_urls(tower_txt, args.release_ref)
+        tower_txt, n_rw = profile.rewrite_self_raw_urls(tower_rendered, args.release_ref)
         total_rewrites += n_rw
         dist_tower = dist_dir / "subconverter" / "tower-main.ini"
         dist_tower.parent.mkdir(parents=True, exist_ok=True)
@@ -1449,13 +1835,16 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.release_ref:
             print(
-                f"Rewrite:   release_ref='{args.release_ref}' "
+                f"Rewrite:   repo='{profile.repo.slug}' release_ref='{args.release_ref}' "
                 f"(self-referencing raw URLs rewritten={total_rewrites})"
             )
 
-        # 导出 .mrs 编译中间源（显式路径或默认 <dist-dir>/.mrs-src）
         mrs_src_dir = (
-            (args.emit_mrs_src if args.emit_mrs_src.is_absolute() else ROOT / args.emit_mrs_src)
+            (
+                args.emit_mrs_src
+                if args.emit_mrs_src.is_absolute()
+                else ROOT / args.emit_mrs_src
+            )
             if args.emit_mrs_src is not None
             else (dist_dir / ".mrs-src")
         )
@@ -1486,16 +1875,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    # 模式 B：默认行为（与 P0 100% 保持一致：生成 11 份模块并同步 tower-main.ini）
+    # 模式 B：默认行为（同步写入工作区 modules/ 与 subconverter/tower-main.ini）
     for rel_path, content in rel_outputs.items():
         path = ROOT / rel_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8", newline="\n")
         print(f"Generated: {path.relative_to(ROOT)}")
 
-    sync_tower_ini(
-        lowered["subconverter"]["apns"],
-        lowered["subconverter"]["synced_direct"],
+    TOWER_INI_FILE.write_text(tower_rendered, encoding="utf-8", newline="\n")
+    print(
+        f"Synced:    {TOWER_INI_FILE.relative_to(ROOT)} "
+        f"(APNs={len(lowered['subconverter']['apns'])} rules, "
+        f"Bank/Carrier/Direct={len(lowered['subconverter']['synced_direct'])} rules)"
     )
 
     if args.emit_mrs_src is not None:
@@ -1511,4 +1902,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

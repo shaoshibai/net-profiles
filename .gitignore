@@ -3,6 +3,7 @@
 *.yml
 *.conf
 !.github/workflows/*.yml
+!profile.yaml
 !source/security-source.yaml
 !modules/egern/security-base.yaml
 !modules/egern/apns-guard.yaml
@@ -11,6 +12,7 @@
 !tests/upstream_stubs.yaml
 !tests/routing_cases.yaml
 !tests/mihomo_smoke_config.yaml
+!tests/fixtures/fork_profile.yaml
 
 # 忽略本地导出目录、备份与系统文件
 exported/

@@ -14,8 +14,14 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from build_modules import ROOT, TOWER_INI_FILE  # noqa: E402
+from build_modules import ROOT, format_diagnostic  # noqa: E402
 from dialects import RUNTIME_CLIENTS  # noqa: E402
+from profile import (  # noqa: E402
+    DEFAULT_PROFILE_FILE,
+    ProfileConfig,
+    ProfileValidationError,
+    load_profile,
+)
 from router_sim import (  # noqa: E402
     DEFAULT_STUBS_FILE,
     DEFAULT_UPSTREAM_CACHE,
@@ -33,6 +39,17 @@ def _format_rule_loc(result: MatchResult) -> str:
     r = result.matched_rule
     val = f",{r.value}" if r.value else ""
     return f"{r.loc.file}:{r.loc.line} ({r.rule_type.value}{val} -> {r.policy}, tier={r.loc.tier})"
+
+
+def _resolve_expectation(
+    expect: dict[str, Any],
+    profile: ProfileConfig,
+) -> dict[str, Any]:
+    if "policy" not in expect:
+        return expect
+    resolved = dict(expect)
+    resolved["policy"] = profile.resolve_policy_ref(str(expect["policy"]))
+    return resolved
 
 
 def _check_expectation(
@@ -74,6 +91,11 @@ def _check_expectation(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="5 级分流声明式回归测试")
     parser.add_argument(
+        "--profile",
+        default=str(DEFAULT_PROFILE_FILE.relative_to(ROOT)),
+        help="个人拓扑配置文件路径（默认 profile.yaml）",
+    )
+    parser.add_argument(
         "--cases",
         default="tests/routing_cases.yaml",
         help="声明式黄金测试用例 YAML 路径",
@@ -91,8 +113,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--ini",
-        default=str(TOWER_INI_FILE.relative_to(ROOT)),
-        help="tower-main.ini 路径",
+        default=None,
+        help="可选：显式指定外部 tower-main.ini 路径（默认基于 --profile 内存渲染 tower-main.ini.tmpl）",
     )
     parser.add_argument(
         "--stubs",
@@ -116,18 +138,31 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     gh_actions = os.environ.get("GITHUB_ACTIONS") == "true"
 
+    profile_path = Path(args.profile)
+    if not profile_path.is_absolute():
+        profile_path = ROOT / profile_path
     cases_path = Path(args.cases)
     if not cases_path.is_absolute():
         cases_path = ROOT / cases_path
-    ini_path = Path(args.ini)
-    if not ini_path.is_absolute():
-        ini_path = ROOT / ini_path
+    ini_path: Path | None = None
+    if args.ini is not None:
+        ini_path = Path(args.ini)
+        if not ini_path.is_absolute():
+            ini_path = ROOT / ini_path
     stubs_path = Path(args.stubs)
     if not stubs_path.is_absolute():
         stubs_path = ROOT / stubs_path
     upstream_cache = Path(args.upstream_cache)
     if not upstream_cache.is_absolute():
         upstream_cache = ROOT / upstream_cache
+
+    profile, prof_diags = load_profile(
+        profile_path, root=ROOT, raise_on_error=False
+    )
+    if prof_diags or profile is None:
+        for d in prof_diags:
+            print(format_diagnostic(d, github_actions=gh_actions), file=sys.stderr)
+        return 1
 
     spec = yaml.safe_load(cases_path.read_text(encoding="utf-8"))
     env_cfg = spec.get("mock_env", {})
@@ -147,16 +182,22 @@ def main(argv: list[str] | None = None) -> int:
 
     # 为每个客户端构建一次模拟器，避免重复解析
     simulators: dict[str, RoutingSimulator] = {}
-    for client in clients:
-        rules = assemble_rules_from_tower_ini(
-            ini_path,
-            mode=args.mode,
-            client=client,
-            stubs_path=stubs_path,
-            upstream_cache=upstream_cache,
-            root=ROOT,
-        )
-        simulators[client] = RoutingSimulator(rules, env)
+    try:
+        for client in clients:
+            rules = assemble_rules_from_tower_ini(
+                ini_path,
+                profile=profile,
+                mode=args.mode,
+                client=client,
+                stubs_path=stubs_path,
+                upstream_cache=upstream_cache,
+                root=ROOT,
+            )
+            simulators[client] = RoutingSimulator(rules, env)
+    except ProfileValidationError as exc:
+        for d in exc.diagnostics:
+            print(format_diagnostic(d, github_actions=gh_actions), file=sys.stderr)
+        return 1
 
     total_runs = 0
     failed_runs = 0
@@ -176,7 +217,15 @@ def main(argv: list[str] | None = None) -> int:
 
         for client in clients:
             total_runs += 1
-            expect = per_client_expect.get(client, base_expect)
+            raw_expect = per_client_expect.get(client, base_expect)
+            try:
+                expect = _resolve_expectation(raw_expect, profile)
+            except KeyError as exc:
+                print(
+                    f"[ERROR] E007_PROFILE_INVALID case={case_name} client={client}: {exc}",
+                    file=sys.stderr,
+                )
+                return 1
             result = simulators[client].match(probe)
             failures = _check_expectation(expect, result)
 
@@ -218,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     passed_runs = total_runs - failed_runs
     print(
         f"Routing regression summary: {passed_runs}/{total_runs} PASS "
-        f"({len(cases)} cases x {len(clients)} clients, mode={args.mode})"
+        f"({len(cases)} cases x {len(clients)} clients, mode={args.mode}, profile={profile.repo.slug})"
     )
     return 1 if failed_runs else 0
 

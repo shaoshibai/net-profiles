@@ -1,0 +1,83 @@
+# Fork de-personalization test profile (pure English, zero Emoji, virtual repository)
+version: 1
+
+repo:
+  owner: "example-user"
+  name: "my-rules"
+  source_ref: "main"
+  subscribe_ref: "release"
+  raw_base: "https://raw.githubusercontent.com/{owner}/{name}/{ref}"
+
+policies:
+  # 19 core routing groups referenced by ruleset=
+  direct: "DIRECT"
+  proxy: "PROXY"
+  apns: "APNS"
+  ai: "AI"
+  finance: "FINANCE"
+  core_account: "CORE_ACCOUNT"
+  domestic_media: "DOMESTIC_MEDIA"
+  youtube: "YOUTUBE"
+  tiktok: "TIKTOK"
+  netflix: "NETFLIX"
+  disney: "DISNEY"
+  spotify: "SPOTIFY"
+  global_media: "GLOBAL_MEDIA"
+  steam: "STEAM"
+  apple: "APPLE"
+  microsoft: "MICROSOFT"
+  telegram: "TELEGRAM"
+  speedtest: "SPEEDTEST"
+  final: "FINAL"
+  # 13 underlying selector / carrier / regional groups referenced by custom_proxy_group=
+  private_node: "PRIVATE_NODE"
+  fallback: "FALLBACK"
+  manual: "MANUAL"
+  carrier_ct: "CARRIER_CT"
+  carrier_cu: "CARRIER_CU"
+  carrier_5g: "CARRIER_5G"
+  region_hk: "REGION_HK"
+  region_jp: "REGION_JP"
+  region_tw: "REGION_TW"
+  region_sg: "REGION_SG"
+  region_us: "REGION_US"
+  region_kr: "REGION_KR"
+  region_other: "REGION_OTHER"
+
+modules:
+  security:
+    enabled: true
+    name: "Security DNS & Anti-Leak Base"
+    desc: "IPv6 enabled with IPv4 preference, proxy QUIC blocking, remote APNs DNS resolution, MITM exclusion, and real-IP bypass for banking/gov domains"
+    author: "example-user"
+    homepage: "https://github.com/example-user/my-rules"
+  apns:
+    enabled: true
+    name: "APNs Push Guard"
+    desc: "Compiled from rules/apns.list with top-priority APNs domains, dedicated push CIDRs, 17.0.0.0/8:5223 fallback, and MITM exclusion"
+    author: "example-user"
+    homepage: "https://github.com/example-user/my-rules"
+
+targets:
+  - id: "egern"
+    label: "Egern"
+    import_note: "Load security base before APNs guard; enable IPv6, block QUIC, include-all-networks and include-apns in app settings"
+  - id: "mihomo"
+    label: "Mihomo (Mobile/Router)"
+    import_note: "Use with override loaders supporting +rules prepend syntax; desktop users should use desktop-override.js"
+  - id: "mihomo_desktop"
+    label: "Mihomo (Desktop)"
+    import_note: "Global extend script for Clash Verge Rev / Mihomo Party with anti-leak DNS, APNs, QUIC block, and process bypass"
+  - id: "stash"
+    label: "Stash"
+    import_note: "Compatible with Stash 3.x/5.x; load security base before APNs guard"
+  - id: "surge"
+    label: "Surge"
+    import_note: "Supports #!arguments for APNS_POLICY; never mix suspend=true with include-all-networks=true in [SSID Setting]"
+  - id: "shadowrocket"
+    label: "Shadowrocket"
+    import_note: "Enable Include All Networks, Include APNs, and Force Route in Settings -> Tunnel"
+
+extensions:
+  extra_direct_files: []
+  extra_proxy_files: []

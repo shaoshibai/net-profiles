@@ -22,10 +22,12 @@ from build_modules import (  # noqa: E402
     ROOT,
     SOURCE_FILE,
     TOWER_INI_FILE,
+    TOWER_TMPL_FILE,
     _TIER0_HEADER_RE,
     _TIER_HEADER_RE,
     _TIER_TAG_RE,
     compile_pipeline,
+    render_synced_tower_ini,
 )
 from ir import (  # noqa: E402
     RuleIR,
@@ -36,6 +38,12 @@ from ir import (  # noqa: E402
     parse_list_file,
     parse_rule_line,
     parse_upstream_content,
+)
+from profile import (  # noqa: E402
+    DEFAULT_PROFILE_FILE,
+    ProfileConfig,
+    ProfileValidationError,
+    load_profile,
 )
 
 DEFAULT_STUBS_FILE = ROOT / "tests" / "upstream_stubs.yaml"
@@ -425,27 +433,35 @@ def _load_upstream_cached_rules(
 
 
 def assemble_rules_from_tower_ini(
-    ini_path: Path | str = TOWER_INI_FILE,
+    ini_path: Path | str | None = None,
     *,
+    profile: ProfileConfig | None = None,
+    profile_path: Path | str = DEFAULT_PROFILE_FILE,
     mode: str = "stub",
     client: str | None = None,
     stubs_path: Path | str = DEFAULT_STUBS_FILE,
     upstream_cache: Path | str = DEFAULT_UPSTREAM_CACHE,
     root: Path = ROOT,
 ) -> list[RuleIR]:
-    """从 subconverter/tower-main.ini 按真实 5 级结构与 ruleset 顺序汇编可执行规则流。
+    """基于 active Profile 从 subconverter/tower-main.ini.tmpl（或指定 INI）按 5 级结构汇编可执行规则流。
 
+    - profile / profile_path：指定当前生效的个人拓扑配置（默认 profile.yaml），在内存中渲染
+      subconverter/tower-main.ini.tmpl 与各端前置模块，确保 Fork Profile 模拟的是真实渲染后的规则流；
     - mode="stub"：外部远程规则集从 tests/upstream_stubs.yaml 加载离线确定性样本；
     - mode="online"：外部远程规则集从 upstream_cache（如 .cache/upstream）加载真实上游快照；
     - client 指定具体运行端（如 surge / egern / shadowrocket / stash / mihomo / mihomo_desktop）时，
       会自动前置该端经方言门禁编译出的模块规则（apns-guard / QUIC 拦截 / 桌面进程直连），
       真实复现各端运行时规则叠加顺序。
     """
-    ini_file = Path(ini_path)
     stubs_file = Path(stubs_path)
     cache_dir = Path(upstream_cache)
     if mode not in ("stub", "online"):
         raise ValueError(f"仅支持 mode='stub' 或 mode='online'，收到 mode='{mode}'")
+
+    if profile is None:
+        loaded_profile, _ = load_profile(profile_path, root=root, raise_on_error=True)
+        assert loaded_profile is not None
+        profile = loaded_profile
 
     stubs = _load_upstream_stubs(stubs_file) if mode == "stub" else {}
     index_map: dict[str, Any] = {}
@@ -455,25 +471,68 @@ def assemble_rules_from_tower_ini(
             idx_doc = json.loads(idx_file.read_text(encoding="utf-8"))
             index_map = idx_doc.get("urls", {})
 
-    rel_ini = (
-        str(ini_file.relative_to(root)) if ini_file.is_relative_to(root) else str(ini_file)
-    )
     rel_stubs = (
         str(stubs_file.relative_to(root))
         if stubs_file.is_relative_to(root)
         else str(stubs_file)
     )
 
+    compiled = compile_pipeline(
+        profile=profile,
+        source_file=SOURCE_FILE,
+        apns_file=APNS_RULES_FILE,
+        tower_tmpl_file=TOWER_TMPL_FILE,
+        root=root,
+    )
+    prof_errors = [
+        d for d in compiled["diagnostics"] if d.code == "E007_PROFILE_INVALID"
+    ]
+    if prof_errors:
+        raise ProfileValidationError(prof_errors)
+
+    # 判断使用内存渲染的 tower-main.ini.tmpl 还是外部显式指定的自定义 INI 文件
+    use_rendered_template = True
+    explicit_ini: Path | None = None
+    if ini_path is not None:
+        explicit_ini = Path(ini_path)
+        if not explicit_ini.is_absolute():
+            explicit_ini = root / explicit_ini
+        if explicit_ini.resolve() != TOWER_INI_FILE.resolve():
+            use_rendered_template = False
+
+    if use_rendered_template:
+        ini_text = render_synced_tower_ini(
+            compiled["rendered_tower_base"],
+            compiled["lowered"]["subconverter"]["apns"],
+            compiled["lowered"]["subconverter"]["synced_direct"],
+            compiled["lowered"]["subconverter"]["extra_proxy"],
+        )
+        rel_ini = (
+            str(TOWER_TMPL_FILE.relative_to(root))
+            if TOWER_TMPL_FILE.is_relative_to(root)
+            else str(TOWER_TMPL_FILE)
+        )
+    else:
+        assert explicit_ini is not None
+        raw_ini_text = explicit_ini.read_text(encoding="utf-8")
+        rel_ini = (
+            str(explicit_ini.relative_to(root))
+            if explicit_ini.is_relative_to(root)
+            else str(explicit_ini)
+        )
+        if "${policy." in raw_ini_text:
+            ini_text, tmpl_diags = profile.render_template(
+                raw_ini_text, template_file=rel_ini
+            )
+            if tmpl_diags:
+                raise ProfileValidationError(tmpl_diags)
+        else:
+            ini_text = raw_ini_text
+
     assembled: list[RuleIR] = []
 
     # 1. 若指定客户端，按各端真实加载顺序前置模块/覆写规则
     if client is not None:
-        compiled = compile_pipeline(
-            source_file=SOURCE_FILE,
-            apns_file=APNS_RULES_FILE,
-            tower_ini_file=ini_file,
-            root=root,
-        )
         if client not in compiled["lowered"]:
             raise KeyError(f"不支持的模拟客户端: '{client}'")
         client_lowered = compiled["lowered"][client]
@@ -482,12 +541,12 @@ def assemble_rules_from_tower_ini(
             for lowered_rule in client_lowered.get(group_key, []):
                 assembled.append(lowered_rule.source)
 
-    # 2. 按 subconverter/tower-main.ini 真实自上而下顺序展开规则
+    # 2. 按渲染后 tower-main.ini 真实自上而下顺序展开规则
     current_tier = 0
     pending_only: frozenset[str] = frozenset()
     pending_ignore: frozenset[str] = frozenset()
 
-    for lineno, raw in enumerate(ini_file.read_text(encoding="utf-8").splitlines(), 1):
+    for lineno, raw in enumerate(ini_text.splitlines(), 1):
         stripped = raw.strip()
         if not stripped:
             pending_only = frozenset()
