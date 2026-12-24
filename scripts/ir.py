@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+import ipaddress
 from pathlib import Path
 import re
 from typing import Any
@@ -747,3 +748,230 @@ def domain_pattern_to_ir(
         only_targets=only_targets,
         lint_ignore=lint_ignore,
     )
+
+
+# 外部规则源中可能出现但离线模拟器不求值的合法 classical 规则关键字（计入有效行数但不崩溃）
+_EXTENDED_CLASSICAL_TYPES: frozenset[str] = frozenset(
+    {
+        "USER-AGENT",
+        "URL-REGEX",
+        "PROCESS-PATH",
+        "PROCESS-PATH-REGEX",
+        "PROCESS-PATH-WILDCARD",
+        "PROCESS-NAME-REGEX",
+        "PROCESS-NAME-WILDCARD",
+        "SRC-IP-CIDR",
+        "SRC-PORT",
+        "IN-PORT",
+        "IN-TYPE",
+        "IP-SUFFIX",
+        "UID",
+        "DSCP",
+    }
+)
+
+_DOMAIN_SET_LINE_RE = re.compile(r"^[A-Za-z0-9+*?._-]+$")
+
+
+def _parse_single_upstream_entry(
+    raw_entry: str,
+    *,
+    loc: SourceLoc,
+    policy: str | None,
+    default_ip_options: tuple[str, ...],
+) -> tuple[RuleIR | None, str | None]:
+    """解析单条上游规则项，返回 (RuleIR | None, kind)。
+
+    kind 取值：
+      - "classical" / "classical-extended"
+      - "ipcidr-list"
+      - "domain-set"
+      - None（无法识别）
+    """
+    entry = raw_entry.strip()
+    if not entry:
+        return None, None
+    # 去除行尾注释
+    entry_body, _ = split_inline_comment(entry)
+    entry_body = entry_body.strip()
+    if not entry_body:
+        return None, None
+
+    # 1. Classical 格式（包含逗号，首段为已知规则类型）
+    if "," in entry_body:
+        first_tok = entry_body.split(",", 1)[0].strip().upper()
+        if first_tok in RULE_TYPE_ALIASES:
+            try:
+                rule = parse_rule_line(
+                    entry_body,
+                    loc=loc,
+                    has_policy=False,
+                    default_policy=policy,
+                )
+                return rule, "classical"
+            except ValueError:
+                return None, None
+        if first_tok in _EXTENDED_CLASSICAL_TYPES:
+            return None, "classical-extended"
+        return None, None
+
+    # 2. 纯 IP / IP-CIDR 列表（例如 17.0.0.0/8、2400::/32、1.2.3.4）
+    try:
+        net = ipaddress.ip_network(entry_body, strict=False)
+        rt = RuleType.IP_CIDR6 if net.version == 6 else RuleType.IP_CIDR
+        return (
+            RuleIR(
+                rule_type=rt,
+                value=str(net),
+                policy=policy,
+                options=default_ip_options,
+                loc=loc,
+            ),
+            "ipcidr-list",
+        )
+    except ValueError:
+        pass
+
+    # 3. Domain-set 纯域名列表（+.example.com / .example.com / *.example.com / example.com）
+    if _DOMAIN_SET_LINE_RE.match(entry_body) and ("." in entry_body or entry_body.startswith("+.")):
+        if entry_body.startswith("+."):
+            dom = normalize_domain(entry_body[2:])
+            if dom:
+                return (
+                    RuleIR(
+                        rule_type=RuleType.DOMAIN_SUFFIX,
+                        value=dom,
+                        policy=policy,
+                        loc=loc,
+                    ),
+                    "domain-set",
+                )
+        elif entry_body.startswith("."):
+            dom = normalize_domain(entry_body[1:])
+            if dom:
+                return (
+                    RuleIR(
+                        rule_type=RuleType.DOMAIN_SUFFIX,
+                        value=dom,
+                        policy=policy,
+                        loc=loc,
+                    ),
+                    "domain-set",
+                )
+        elif "*" in entry_body or "?" in entry_body:
+            if entry_body.startswith("*.") and "*" not in entry_body[2:] and "?" not in entry_body[2:]:
+                return (
+                    RuleIR(
+                        rule_type=RuleType.DOMAIN_WILDCARD,
+                        value=normalize_domain(entry_body),
+                        policy=policy,
+                        loc=loc,
+                    ),
+                    "domain-set",
+                )
+            return (
+                RuleIR(
+                    rule_type=RuleType.DOMAIN_WILDCARD,
+                    value=normalize_domain(entry_body),
+                    policy=policy,
+                    loc=loc,
+                ),
+                "domain-set",
+            )
+        else:
+            dom = normalize_domain(entry_body)
+            if dom:
+                return (
+                    RuleIR(
+                        rule_type=RuleType.DOMAIN,
+                        value=dom,
+                        policy=policy,
+                        loc=loc,
+                    ),
+                    "domain-set",
+                )
+
+    return None, None
+
+
+def parse_upstream_content(
+    text: str,
+    *,
+    source_name: str,
+    policy: str | None = None,
+    tier: int = 0,
+    default_ip_options: tuple[str, ...] = (),
+) -> tuple[list[RuleIR], str, int]:
+    """自动识别并解析 4 种外部上游规则集格式（Classical / YAML payload / Domain-set / 纯 IP-CIDR）。
+
+    返回 `(rules, detected_format, total_valid_rules)`：
+      - 忠实保留上游 Classical 中是否携带 `no-resolve`，绝不私自补齐，以便在线回归暴露真实 DNS 泄漏；
+      - `total_valid_rules` 包含全部合法有效规则行（含离线模拟器忽略的扩展 classical 类型）。
+    """
+    raw_lines = text.splitlines()
+    first_active = ""
+    for line in raw_lines:
+        s = line.strip()
+        if s and not s.startswith("#") and not s.startswith(";"):
+            first_active = s
+            break
+
+    rules: list[RuleIR] = []
+    valid_count = 0
+    kinds_seen: set[str] = set()
+
+    # 尝试识别 Clash YAML payload: 格式
+    if first_active.startswith("payload:"):
+        try:
+            doc = yaml.safe_load(text)
+        except yaml.YAMLError:
+            doc = None
+        if isinstance(doc, dict) and isinstance(doc.get("payload"), list):
+            for idx, item in enumerate(doc["payload"], 1):
+                if not isinstance(item, str):
+                    continue
+                loc = SourceLoc(
+                    file=source_name, line=idx, module="upstream-online", tier=tier
+                )
+                rule, kind = _parse_single_upstream_entry(
+                    item,
+                    loc=loc,
+                    policy=policy,
+                    default_ip_options=default_ip_options,
+                )
+                if kind is not None:
+                    valid_count += 1
+                    kinds_seen.add("classical" if kind == "classical-extended" else kind)
+                if rule is not None:
+                    rules.append(rule)
+            return rules, "yaml-payload", valid_count
+
+    # 逐行解析 Classical / Domain-set / 纯 IP-CIDR
+    for lineno, raw in enumerate(raw_lines, 1):
+        s = raw.strip()
+        if not s or s.startswith("#") or s.startswith(";"):
+            continue
+        loc = SourceLoc(
+            file=source_name, line=lineno, module="upstream-online", tier=tier
+        )
+        rule, kind = _parse_single_upstream_entry(
+            s,
+            loc=loc,
+            policy=policy,
+            default_ip_options=default_ip_options,
+        )
+        if kind is not None:
+            valid_count += 1
+            kinds_seen.add("classical" if kind == "classical-extended" else kind)
+        if rule is not None:
+            rules.append(rule)
+
+    if not kinds_seen:
+        detected_format = "unknown"
+    elif len(kinds_seen) == 1:
+        detected_format = next(iter(kinds_seen))
+    else:
+        detected_format = "mixed"
+
+    return rules, detected_format, valid_count
+

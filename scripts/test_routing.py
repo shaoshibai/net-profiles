@@ -18,6 +18,7 @@ from build_modules import ROOT, TOWER_INI_FILE  # noqa: E402
 from dialects import RUNTIME_CLIENTS  # noqa: E402
 from router_sim import (  # noqa: E402
     DEFAULT_STUBS_FILE,
+    DEFAULT_UPSTREAM_CACHE,
     MatchResult,
     MockEnv,
     ProbeRequest,
@@ -80,8 +81,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--mode",
         default="stub",
-        choices=("stub",),
-        help="外部规则集加载模式（默认 stub 离线确定性模式）",
+        choices=("stub", "online"),
+        help="外部规则集加载模式（stub 离线确定性样本 / online 真实上游缓存快照）",
+    )
+    parser.add_argument(
+        "--upstream-cache",
+        default=str(DEFAULT_UPSTREAM_CACHE.relative_to(ROOT)),
+        help="online 模式读取上游真实快照的缓存目录（默认 .cache/upstream）",
     )
     parser.add_argument(
         "--ini",
@@ -119,6 +125,9 @@ def main(argv: list[str] | None = None) -> int:
     stubs_path = Path(args.stubs)
     if not stubs_path.is_absolute():
         stubs_path = ROOT / stubs_path
+    upstream_cache = Path(args.upstream_cache)
+    if not upstream_cache.is_absolute():
+        upstream_cache = ROOT / upstream_cache
 
     spec = yaml.safe_load(cases_path.read_text(encoding="utf-8"))
     env_cfg = spec.get("mock_env", {})
@@ -144,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
             mode=args.mode,
             client=client,
             stubs_path=stubs_path,
+            upstream_cache=upstream_cache,
             root=ROOT,
         )
         simulators[client] = RoutingSimulator(rules, env)

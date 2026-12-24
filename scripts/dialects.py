@@ -464,3 +464,117 @@ def render_egern_yaml(
     if include_policy and policy:
         lines.append(f'{inner_pad}policy: "{policy}"')
     return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class MrsBucketResult:
+    """Mihomo .mrs 自动分桶结果（domain / ipcidr / 残余跳过统计）。"""
+
+    domain: tuple[str, ...]
+    ipcidr: tuple[str, ...]
+    skipped: tuple[RuleIR, ...]
+
+
+def bucket_rules_for_mrs(rules: list[RuleIR]) -> MrsBucketResult:
+    """将统一 RuleIR 列表自动拆分为 Mihomo .mrs 支持的 domain 与 ipcidr 桶。
+
+    - DOMAIN -> 裸域名（example.com）
+    - DOMAIN-SUFFIX -> `+.` 前缀格式（+.example.com）
+    - IP-CIDR / IP-CIDR6 -> 纯网段（剥离前缀与 no-resolve）
+    - 其余规则（AND/OR/NOT、DEST-PORT、DOMAIN-KEYWORD、PROCESS-NAME 等）保留为残余跳过，
+      继续由原有客户端覆写模块承接。
+    - 确定性输出：去重并按字典序排序。
+    """
+    domain_set: set[str] = set()
+    ipcidr_set: set[str] = set()
+    skipped: list[RuleIR] = []
+
+    for rule in rules:
+        if rule.rule_type == RuleType.DOMAIN:
+            domain_set.add(rule.value)
+        elif rule.rule_type == RuleType.DOMAIN_SUFFIX:
+            domain_set.add(f"+.{rule.value}")
+        elif rule.rule_type in (RuleType.IP_CIDR, RuleType.IP_CIDR6):
+            ipcidr_set.add(rule.value)
+        else:
+            skipped.append(rule)
+
+    return MrsBucketResult(
+        domain=tuple(sorted(domain_set)),
+        ipcidr=tuple(sorted(ipcidr_set)),
+        skipped=tuple(skipped),
+    )
+
+
+def write_mrs_sources(
+    named_rules: Mapping[str, list[RuleIR]],
+    out_dir: "Path",
+) -> dict[str, dict[str, object]]:
+    """按语义分组导出 .mrs 编译中间源（*-domain.txt / *-ipcidr.txt），跳过 0 条空桶并写 meta.json。"""
+    import json
+    from pathlib import Path
+
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    summary: dict[str, dict[str, object]] = {}
+    files_meta: dict[str, dict[str, object]] = {}
+
+    for group_name, rules in named_rules.items():
+        buckets = bucket_rules_for_mrs(rules)
+        emitted: list[str] = []
+
+        if buckets.domain:
+            fname = f"{group_name}-domain.txt"
+            (target_dir / fname).write_text(
+                "\n".join(buckets.domain) + "\n", encoding="utf-8", newline="\n"
+            )
+            emitted.append(fname)
+            files_meta[f"{group_name}-domain.mrs"] = {
+                "source_group": group_name,
+                "behavior": "domain",
+                "rule_count": len(buckets.domain),
+                "skipped_count": len(buckets.skipped),
+            }
+
+        if buckets.ipcidr:
+            fname = f"{group_name}-ipcidr.txt"
+            (target_dir / fname).write_text(
+                "\n".join(buckets.ipcidr) + "\n", encoding="utf-8", newline="\n"
+            )
+            emitted.append(fname)
+            files_meta[f"{group_name}-ipcidr.mrs"] = {
+                "source_group": group_name,
+                "behavior": "ipcidr",
+                "rule_count": len(buckets.ipcidr),
+                "skipped_count": len(buckets.skipped),
+            }
+
+        skipped_types = sorted({r.rule_type.value for r in buckets.skipped})
+        summary[group_name] = {
+            "domain": len(buckets.domain),
+            "ipcidr": len(buckets.ipcidr),
+            "skipped": len(buckets.skipped),
+            "skipped_types": skipped_types,
+            "files": emitted,
+        }
+        print(
+            f"MRS src:   {group_name} "
+            f"(domain={len(buckets.domain)}, ipcidr={len(buckets.ipcidr)}, "
+            f"skipped={len(buckets.skipped)}"
+            + (f" {skipped_types}" if skipped_types else "")
+            + ")"
+        )
+
+    (target_dir / "meta.json").write_text(
+        json.dumps(
+            {"groups": summary, "mrs_targets": files_meta},
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    return summary
+

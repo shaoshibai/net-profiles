@@ -1,0 +1,569 @@
+#!/usr/bin/env python3
+"""上游 20 源三层漂移巡检器：传输/HTML 污染熔断 → 体量波动熔断 → 在线 240 组语义回归联动。"""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import sys
+import time
+from typing import Any
+import urllib.error
+import urllib.request
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from build_modules import ROOT, TOWER_INI_FILE  # noqa: E402
+from ir import parse_upstream_content  # noqa: E402
+from router_sim import DEFAULT_UPSTREAM_CACHE  # noqa: E402
+import test_routing  # noqa: E402
+
+DEFAULT_BASELINE_FILE = ROOT / "tests" / "upstream_baseline.json"
+DEFAULT_CASES_FILE = ROOT / "tests" / "routing_cases.yaml"
+
+# 使用 curl UA 避免 ruleset.skk.moe 对默认 Python-urllib UA 返回 403
+HTTP_USER_AGENT = "curl/8.7.1"
+DEFAULT_TIMEOUT = 20
+DEFAULT_RETRIES = 2
+DEFAULT_MAX_DROP_RATIO = 0.30
+DEFAULT_MAX_SPIKE_RATIO = 0.50
+DEFAULT_MIN_ABS_DELTA = 5
+
+CONTAMINATION_SIGNATURES: tuple[str, ...] = (
+    "<!doctype",
+    "<html",
+    "<head",
+    "<title",
+    "<body",
+    "just a moment",
+    "attention required",
+    "access denied",
+    "cloudflare ray id",
+    "cf-browser-verification",
+    "__cf_chl_",
+    "checking your browser",
+    "enable javascript and cookies",
+    "403 forbidden",
+    "404 not found",
+    "502 bad gateway",
+    "503 service unavailable",
+)
+
+
+@dataclass
+class UpstreamCheckResult:
+    url: str
+    short_name: str
+    http_status: int | None
+    error: str | None
+    fmt: str
+    valid_rules: int
+    parsed_ir_rules: int
+    sha256: str
+    cache_file: str | None
+    baseline_rules: int | None = None
+    delta_ratio: float | None = None
+    status: str = "OK"  # "OK" | "DRIFT" | "CRITICAL"
+    reason: str = ""
+
+
+def extract_upstream_urls(ini_path: Path) -> list[str]:
+    """从 subconverter/tower-main.ini 提取全部外部 http(s):// ruleset= URL（去重保序）。"""
+    seen: set[str] = set()
+    urls: list[str] = []
+    for raw in ini_path.read_text(encoding="utf-8").splitlines():
+        s = raw.strip()
+        if not s or s.startswith(";") or s.startswith("#"):
+            continue
+        if not s.startswith("ruleset="):
+            continue
+        rest = s[len("ruleset=") :]
+        if "," not in rest:
+            continue
+        _, target = rest.split(",", 1)
+        target = target.strip()
+        if target.startswith("http://") or target.startswith("https://"):
+            if target not in seen:
+                seen.add(target)
+                urls.append(target)
+    return urls
+
+
+def short_label(url: str) -> str:
+    """将完整上游 URL 缩短为可读标签（保留最后两段路径以便区分 non_ip/ip）。"""
+    cleaned = url.split("?", 1)[0].rstrip("/")
+    parts = cleaned.split("/")
+    if len(parts) >= 2:
+        return f"{parts[-2]}/{parts[-1]}"
+    return parts[-1]
+
+
+def detect_contamination(raw_bytes: bytes) -> str | None:
+    """检查响应前 512 字节是否含 HTML / Cloudflare WAF / 错误页污染特征。
+
+    注意：避免对合法规则中的 `DOMAIN,cp4.cloudflare.com` 等域名条目误报，
+    对 Cloudflare 挑战页采用 `<html`/`cf-`/`cloudflare ray id`/`just a moment` 等精准特征判定。
+    """
+    head = raw_bytes[:512].decode("utf-8", errors="ignore").lower()
+    for sig in CONTAMINATION_SIGNATURES:
+        if sig in head:
+            return sig
+    return None
+
+
+def fetch_and_parse_one(
+    url: str,
+    cache_dir: Path,
+    *,
+    timeout: int = DEFAULT_TIMEOUT,
+    retries: int = DEFAULT_RETRIES,
+) -> UpstreamCheckResult:
+    """抓取单个上游 URL，执行第 1 层（传输与 HTML 污染）检查并写入缓存。"""
+    label = short_label(url)
+    url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    cache_name = f"{url_hash}.txt"
+    cache_path = cache_dir / cache_name
+
+    last_err: str | None = None
+    http_status: int | None = None
+    body: bytes | None = None
+
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": HTTP_USER_AGENT,
+                "Accept": "*/*",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                http_status = getattr(resp, "status", resp.getcode())
+                body = resp.read()
+                last_err = None
+                break
+        except urllib.error.HTTPError as exc:
+            http_status = exc.code
+            last_err = f"HTTP {exc.code}: {exc.reason}"
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_err = f"network error: {exc}"
+        if attempt < retries:
+            time.sleep(1.0 * (attempt + 1))
+
+    if last_err is not None or body is None:
+        return UpstreamCheckResult(
+            url=url,
+            short_name=label,
+            http_status=http_status,
+            error=last_err or "empty response",
+            fmt="-",
+            valid_rules=0,
+            parsed_ir_rules=0,
+            sha256="",
+            cache_file=None,
+            status="CRITICAL",
+            reason=last_err or "download failed",
+        )
+
+    if http_status != 200:
+        return UpstreamCheckResult(
+            url=url,
+            short_name=label,
+            http_status=http_status,
+            error=f"HTTP {http_status}",
+            fmt="-",
+            valid_rules=0,
+            parsed_ir_rules=0,
+            sha256="",
+            cache_file=None,
+            status="CRITICAL",
+            reason=f"unexpected HTTP status {http_status}",
+        )
+
+    if not body or not body.strip():
+        return UpstreamCheckResult(
+            url=url,
+            short_name=label,
+            http_status=http_status,
+            error="empty body",
+            fmt="-",
+            valid_rules=0,
+            parsed_ir_rules=0,
+            sha256="",
+            cache_file=None,
+            status="CRITICAL",
+            reason="response body is empty",
+        )
+
+    bad_sig = detect_contamination(body)
+    if bad_sig is not None:
+        return UpstreamCheckResult(
+            url=url,
+            short_name=label,
+            http_status=http_status,
+            error=f"contaminated ({bad_sig})",
+            fmt="html/error",
+            valid_rules=0,
+            parsed_ir_rules=0,
+            sha256=hashlib.sha256(body).hexdigest(),
+            cache_file=None,
+            status="CRITICAL",
+            reason=f"HTML/error contamination detected: '{bad_sig}'",
+        )
+
+    text = body.decode("utf-8", errors="replace")
+    parsed_rules, detected_fmt, valid_count = parse_upstream_content(
+        text, source_name=label
+    )
+    body_sha = hashlib.sha256(body).hexdigest()
+
+    if valid_count == 0:
+        return UpstreamCheckResult(
+            url=url,
+            short_name=label,
+            http_status=http_status,
+            error="0 valid rules",
+            fmt=detected_fmt,
+            valid_rules=0,
+            parsed_ir_rules=0,
+            sha256=body_sha,
+            cache_file=None,
+            status="CRITICAL",
+            reason="parsed 0 valid rules",
+        )
+
+    cache_path.write_bytes(body)
+    return UpstreamCheckResult(
+        url=url,
+        short_name=label,
+        http_status=http_status,
+        error=None,
+        fmt=detected_fmt,
+        valid_rules=valid_count,
+        parsed_ir_rules=len(parsed_rules),
+        sha256=body_sha,
+        cache_file=cache_name,
+        status="OK",
+        reason="",
+    )
+
+
+def evaluate_against_baseline(
+    results: list[UpstreamCheckResult],
+    baseline_doc: dict[str, Any],
+) -> None:
+    """第 2 层：对照 tests/upstream_baseline.json 执行最小行数与涨跌比例熔断。"""
+    sources = baseline_doc.get("sources", {})
+    for res in results:
+        if res.status == "CRITICAL":
+            continue
+        base = sources.get(res.url)
+        if not isinstance(base, dict):
+            res.status = "DRIFT"
+            res.reason = "URL missing from upstream_baseline.json (run --init-baseline to register)"
+            continue
+
+        base_rules = int(base.get("valid_rules", 0))
+        min_rules = int(base.get("min_rules", 1))
+        max_drop = float(base.get("max_drop_ratio", DEFAULT_MAX_DROP_RATIO))
+        max_spike = float(base.get("max_spike_ratio", DEFAULT_MAX_SPIKE_RATIO))
+        min_abs_delta = int(base.get("min_abs_delta", DEFAULT_MIN_ABS_DELTA))
+
+        res.baseline_rules = base_rules
+        if base_rules > 0:
+            res.delta_ratio = (res.valid_rules - base_rules) / base_rules
+
+        # 硬底线 CRITICAL 熔断无条件生效，不受 min_abs_delta 豁免
+        if res.valid_rules < min_rules:
+            res.status = "CRITICAL"
+            res.reason = f"valid_rules={res.valid_rules} < min_rules={min_rules}"
+            continue
+
+        if base_rules > 0:
+            abs_delta = abs(res.valid_rules - base_rules)
+            drop_ratio = (base_rules - res.valid_rules) / base_rules
+            spike_ratio = (res.valid_rules - base_rules) / base_rules
+            if abs_delta >= min_abs_delta and drop_ratio > max_drop:
+                res.status = "DRIFT"
+                res.reason = (
+                    f"volume dropped {drop_ratio:.1%} > max_drop_ratio {max_drop:.0%} "
+                    f"(delta=-{abs_delta} >= {min_abs_delta}, {base_rules} -> {res.valid_rules})"
+                )
+            elif abs_delta >= min_abs_delta and spike_ratio > max_spike:
+                res.status = "DRIFT"
+                res.reason = (
+                    f"volume spiked +{spike_ratio:.1%} > max_spike_ratio {max_spike:.0%} "
+                    f"(delta=+{abs_delta} >= {min_abs_delta}, {base_rules} -> {res.valid_rules})"
+                )
+
+
+def write_baseline_file(
+    results: list[UpstreamCheckResult], baseline_path: Path
+) -> None:
+    """仅在显式传入 --init-baseline 时写入 tests/upstream_baseline.json。"""
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    sources: dict[str, dict[str, Any]] = {}
+    for res in results:
+        min_rules = max(1, int(res.valid_rules * 0.4))
+        sources[res.url] = {
+            "short_name": res.short_name,
+            "format": res.fmt,
+            "valid_rules": res.valid_rules,
+            "sha256": res.sha256,
+            "min_rules": min_rules,
+            "min_abs_delta": DEFAULT_MIN_ABS_DELTA,
+            "max_drop_ratio": DEFAULT_MAX_DROP_RATIO,
+            "max_spike_ratio": DEFAULT_MAX_SPIKE_RATIO,
+            "last_checked": now_utc,
+        }
+    doc = {
+        "schema_version": 1,
+        "generated_at_utc": now_utc,
+        "sources": sources,
+    }
+    baseline_path.parent.mkdir(parents=True, exist_ok=True)
+    baseline_path.write_text(
+        json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    print(f"Baseline:  wrote {baseline_path} ({len(sources)} upstream sources)")
+
+
+def render_markdown_report(
+    results: list[UpstreamCheckResult],
+    *,
+    init_mode: bool = False,
+) -> str:
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    ok_cnt = sum(1 for r in results if r.status == "OK")
+    drift_cnt = sum(1 for r in results if r.status == "DRIFT")
+    crit_cnt = sum(1 for r in results if r.status == "CRITICAL")
+
+    icon_map = {"OK": "✅ OK", "DRIFT": "⚠️ DRIFT", "CRITICAL": "🚨 CRITICAL"}
+
+    lines = [
+        "## 上游规则源健康巡检报告",
+        "",
+        f"- 巡检时间：`{now_utc}`",
+        f"- 汇总：**{ok_cnt}/{len(results)} OK** · **{drift_cnt} DRIFT** · **{crit_cnt} CRITICAL**"
+        + ("（`--init-baseline` 初始化模式）" if init_mode else ""),
+        "",
+        "| 上游规则源 | HTTP | 格式 | 当前条数 | 基线条数 | 变化率 | 状态 |",
+        "| :--- | :---: | :---: | ---: | ---: | ---: | :---: |",
+    ]
+
+    for r in results:
+        http_s = str(r.http_status) if r.http_status is not None else "ERR"
+        base_s = str(r.baseline_rules) if r.baseline_rules is not None else "-"
+        if r.delta_ratio is None:
+            delta_s = "-"
+        else:
+            delta_s = f"{r.delta_ratio:+.1%}"
+        status_s = icon_map.get(r.status, r.status)
+        lines.append(
+            f"| `{r.short_name}` | {http_s} | `{r.fmt}` | {r.valid_rules} | {base_s} | {delta_s} | {status_s} |"
+        )
+
+    alerts = [r for r in results if r.status != "OK"]
+    if alerts:
+        lines.append("")
+        lines.append("### 异常明细")
+        for r in alerts:
+            lines.append(f"- **{r.status}** `{r.short_name}` (`{r.url}`): {r.reason}")
+
+    return "\n".join(lines) + "\n"
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="上游 20 源三层漂移巡检（传输/污染熔断 → 体量基线熔断 → 在线回归联动）"
+    )
+    parser.add_argument(
+        "--ini",
+        type=Path,
+        default=TOWER_INI_FILE,
+        help="读取上游 URL 的 tower-main.ini 路径",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=DEFAULT_UPSTREAM_CACHE,
+        help="真实上游快照缓存目录（默认 .cache/upstream）",
+    )
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=DEFAULT_BASELINE_FILE,
+        help="体量基线 JSON 文件路径（默认 tests/upstream_baseline.json）",
+    )
+    parser.add_argument(
+        "--init-baseline",
+        action="store_true",
+        help="显式生成/刷新 upstream_baseline.json（正常巡检绝不覆写基线）",
+    )
+    parser.add_argument(
+        "--run-routing-tests",
+        action="store_true",
+        help="第 3 层联动：下载缓存后立即执行 test_routing.py --mode online",
+    )
+    parser.add_argument(
+        "--cases",
+        type=Path,
+        default=DEFAULT_CASES_FILE,
+        help="联动在线回归使用的测试用例路径（默认 tests/routing_cases.yaml）",
+    )
+    parser.add_argument(
+        "--markdown-summary",
+        type=Path,
+        default=None,
+        help="将 Markdown 巡检报告写入指定路径（供 GITHUB_STEP_SUMMARY / Issue 告警使用）",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=6,
+        help="并发拉取线程数（默认 6）",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=DEFAULT_TIMEOUT,
+        help="单源 HTTP 超时秒数（默认 20）",
+    )
+    return parser.parse_args(argv)
+
+
+def _resolve(path: Path) -> Path:
+    return path if path.is_absolute() else ROOT / path
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    ini_path = _resolve(args.ini)
+    cache_dir = _resolve(args.cache_dir)
+    baseline_path = _resolve(args.baseline)
+    cases_path = _resolve(args.cases)
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    urls = extract_upstream_urls(ini_path)
+    if not urls:
+        print(f"ERROR: 未从 {ini_path} 提取到任何外部 ruleset URL", file=sys.stderr)
+        return 1
+
+    # 并发抓取全部上游，结果按 tower-main.ini 原序排列
+    by_url: dict[str, UpstreamCheckResult] = {}
+    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        futs = {
+            pool.submit(
+                fetch_and_parse_one, url, cache_dir, timeout=args.timeout
+            ): url
+            for url in urls
+        }
+        for fut in as_completed(futs):
+            res = fut.result()
+            by_url[res.url] = res
+
+    results = [by_url[u] for u in urls]
+
+    # 写出缓存索引 index.json
+    index_doc = {
+        "fetched_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "urls": {
+            r.url: {
+                "short_name": r.short_name,
+                "file": r.cache_file,
+                "http_status": r.http_status,
+                "sha256": r.sha256,
+                "format": r.fmt,
+                "valid_rules": r.valid_rules,
+                "status": r.status,
+            }
+            for r in results
+        },
+    }
+    (cache_dir / "index.json").write_text(
+        json.dumps(index_doc, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    layer1_critical = [r for r in results if r.status == "CRITICAL"]
+
+    if args.init_baseline:
+        if layer1_critical:
+            for r in layer1_critical:
+                print(f"[CRITICAL] {r.short_name}: {r.reason}", file=sys.stderr)
+            print("ERROR: 存在第 1 层熔断，拒绝生成不完整基线。", file=sys.stderr)
+            return 1
+        write_baseline_file(results, baseline_path)
+    else:
+        if not baseline_path.exists():
+            print(
+                f"ERROR: 未找到基线文件 {baseline_path}，请先执行 --init-baseline 生成。",
+                file=sys.stderr,
+            )
+            return 1
+        baseline_doc = json.loads(baseline_path.read_text(encoding="utf-8"))
+        evaluate_against_baseline(results, baseline_doc)
+
+    # 精简终端输出
+    ok_cnt = sum(1 for r in results if r.status == "OK")
+    drift_cnt = sum(1 for r in results if r.status == "DRIFT")
+    crit_cnt = sum(1 for r in results if r.status == "CRITICAL")
+
+    for r in results:
+        delta_s = f" ({r.delta_ratio:+.1%})" if r.delta_ratio is not None else ""
+        note = f" - {r.reason}" if r.reason else ""
+        print(
+            f"[{r.status:8s}] {r.short_name:34s} http={r.http_status} "
+            f"fmt={r.fmt:12s} rules={r.valid_rules:6d}{delta_s}{note}"
+        )
+    print(
+        f"Upstream check summary: {ok_cnt}/{len(results)} OK, "
+        f"{drift_cnt} DRIFT, {crit_cnt} CRITICAL"
+    )
+
+    report_md = render_markdown_report(results, init_mode=args.init_baseline)
+    if args.markdown_summary is not None:
+        md_path = _resolve(args.markdown_summary)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(report_md, encoding="utf-8", newline="\n")
+
+    exit_code = 1 if (drift_cnt > 0 or crit_cnt > 0) else 0
+
+    # 第 3 层：在线语义回归联动
+    if args.run_routing_tests:
+        if layer1_critical:
+            print(
+                "SKIP Layer 3 routing tests: 存在缺失/污染上游源，无法组装完整在线规则流。",
+                file=sys.stderr,
+            )
+            return 1
+        routing_ec = test_routing.main(
+            [
+                "--cases",
+                str(cases_path),
+                "--mode",
+                "online",
+                "--upstream-cache",
+                str(cache_dir),
+                "--ini",
+                str(ini_path),
+            ]
+        )
+        if routing_ec != 0:
+            exit_code = 1
+
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

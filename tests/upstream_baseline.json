@@ -1,0 +1,226 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-12-24T04:37:12Z",
+  "sources": {
+    "https://ruleset.skk.moe/Clash/non_ip/apple_cn.txt": {
+      "short_name": "non_ip/apple_cn.txt",
+      "format": "classical",
+      "valid_rules": 9,
+      "sha256": "dab7ab087fa610067ac0c936ba9a27dde6a1a0a8d8580c3b8fb2933e78a4c815",
+      "min_rules": 3,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://ruleset.skk.moe/Clash/non_ip/microsoft_cdn.txt": {
+      "short_name": "non_ip/microsoft_cdn.txt",
+      "format": "classical",
+      "valid_rules": 47,
+      "sha256": "5b9d797c3706637bd72d910f16c865be6fb7816e754261df9a9bb317e9681c47",
+      "min_rules": 18,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/steam@cn.list": {
+      "short_name": "classical/steam@cn.list",
+      "format": "classical",
+      "valid_rules": 19,
+      "sha256": "79e907235e9b2e7963fda08fddc3f0bd75b0a74763e831bb201456779b1505d5",
+      "min_rules": 7,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://ruleset.skk.moe/Clash/non_ip/apple_intelligence.txt": {
+      "short_name": "non_ip/apple_intelligence.txt",
+      "format": "classical",
+      "valid_rules": 5,
+      "sha256": "f154b0909bb142758839d02ef916c263200ff76dd88bc5d45751d6585d934eb9",
+      "min_rules": 2,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/youtube.list": {
+      "short_name": "classical/youtube.list",
+      "format": "classical",
+      "valid_rules": 179,
+      "sha256": "0646cbe8857e7b529eb2dbe8f722ca3affbb1021c41e5a476c2427e611fd1ae9",
+      "min_rules": 71,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/tiktok.list": {
+      "short_name": "classical/tiktok.list",
+      "format": "classical",
+      "valid_rules": 40,
+      "sha256": "ee758feb97468bfeb83cd0fceca9983f815021042972757850bffd2e2523f740",
+      "min_rules": 16,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/netflix.list": {
+      "short_name": "classical/netflix.list",
+      "format": "classical",
+      "valid_rules": 28,
+      "sha256": "6b76f4f391dd5beefb316383c65a2c587ff2ee8ace61e49106dab438d3ab9344",
+      "min_rules": 11,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/disney.list": {
+      "short_name": "classical/disney.list",
+      "format": "classical",
+      "valid_rules": 225,
+      "sha256": "6865ac7052f4c62bd120117c1d60c0066e1f61d28c46511746a117c5a09e8e24",
+      "min_rules": 90,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/spotify.list": {
+      "short_name": "classical/spotify.list",
+      "format": "classical",
+      "valid_rules": 28,
+      "sha256": "75fdf65b60e757064eb8d86026ca863b7341af62f58454493f858138a91ce150",
+      "min_rules": 11,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/onedrive.list": {
+      "short_name": "classical/onedrive.list",
+      "format": "classical",
+      "valid_rules": 19,
+      "sha256": "2a78a17c0f019594df528b6adfe567ee110e2908a5aac0be5959b77401c0f83d",
+      "min_rules": 7,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/steam.list": {
+      "short_name": "classical/steam.list",
+      "format": "classical",
+      "valid_rules": 61,
+      "sha256": "d1e5e1981ea00317b7f691da269cf53cd1110aeda34d43cb3acd7da521e2ad23",
+      "min_rules": 24,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/apple.list": {
+      "short_name": "classical/apple.list",
+      "format": "classical",
+      "valid_rules": 1675,
+      "sha256": "b13fcd2dff3eda310f15465d452c28efb9fbd0ca6bdb6cbed3977aa8c57c9a3a",
+      "min_rules": 670,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://ruleset.skk.moe/Clash/non_ip/microsoft.txt": {
+      "short_name": "non_ip/microsoft.txt",
+      "format": "classical",
+      "valid_rules": 83,
+      "sha256": "0d14babbd7a6e393b7ea3ff93a191129ab90f4cec3455d10c72db3108a79db65",
+      "min_rules": 33,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://ruleset.skk.moe/Clash/non_ip/telegram.txt": {
+      "short_name": "non_ip/telegram.txt",
+      "format": "classical",
+      "valid_rules": 14,
+      "sha256": "eed101296c0c10c7d7644e9cbb9966eccd3559174d736c1cfcb2f8f719eddea7",
+      "min_rules": 5,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://ruleset.skk.moe/Clash/non_ip/cdn.txt": {
+      "short_name": "non_ip/cdn.txt",
+      "format": "classical",
+      "valid_rules": 85,
+      "sha256": "faa6940497c73a0a3b24ea794f717ac25f7c8e9e13469bf830541fa3e31522e0",
+      "min_rules": 34,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://ruleset.skk.moe/Clash/non_ip/global.txt": {
+      "short_name": "non_ip/global.txt",
+      "format": "classical",
+      "valid_rules": 1277,
+      "sha256": "2e0696b2a67a42e10773fa52badae5ad0a9507e22dc5b3f9fb08e588ad21666c",
+      "min_rules": 510,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://ruleset.skk.moe/Clash/non_ip/domestic.txt": {
+      "short_name": "non_ip/domestic.txt",
+      "format": "classical",
+      "valid_rules": 878,
+      "sha256": "5c341f6c353ccfe95d6e65c09cb511ba0c17d75d9192faea345b748ba20f2b96",
+      "min_rules": 351,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://ruleset.skk.moe/Clash/non_ip/direct.txt": {
+      "short_name": "non_ip/direct.txt",
+      "format": "classical",
+      "valid_rules": 218,
+      "sha256": "8a955a78feddb8245227a8e98d327ffcd7140f01e4b384b36defd3bca8a4e27a",
+      "min_rules": 87,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://ruleset.skk.moe/Clash/ip/apple_services.txt": {
+      "short_name": "ip/apple_services.txt",
+      "format": "classical",
+      "valid_rules": 10,
+      "sha256": "18ff4d0cdc62713c14b0bb260714dd1357c077af206d4f60e15325a1e9733974",
+      "min_rules": 4,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    },
+    "https://ruleset.skk.moe/Clash/ip/telegram.txt": {
+      "short_name": "ip/telegram.txt",
+      "format": "classical",
+      "valid_rules": 13,
+      "sha256": "0490dffd73c34bee99c6dcc5ee23dace25a6ec85a142e5ab9e27644ebcad7986",
+      "min_rules": 5,
+      "min_abs_delta": 5,
+      "max_drop_ratio": 0.3,
+      "max_spike_ratio": 0.5,
+      "last_checked": "2026-12-24T04:37:12Z"
+    }
+  }
+}

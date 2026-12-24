@@ -1,5 +1,8 @@
-# 极简 Mihomo 真内核语法冒烟配置（供 CI 执行 mihomo -d . -t -f tests/mihomo_smoke_config.yaml 校验）
-# 直接引用仓库单一纯规则源 rules/apns.list，并校验 Mihomo 方言规则（DST-PORT / PROCESS-NAME / AND / MATCH）与主模板策略组名一致。
+# 极简 Mihomo 真内核语法冒烟配置（供 CI 执行 mihomo -d <home> -t -f tests/mihomo_smoke_config.yaml 校验）
+# 同时挂载：
+#   1. 单一纯文本规则源 rules/apns.list（format: text, behavior: classical）
+#   2. 自动分桶编译的二进制 .mrs 规则集 mrs/*.mrs（format: mrs, behavior: domain / ipcidr）
+#   3. Mihomo 方言规则（DST-PORT / PROCESS-NAME / AND / MATCH）与主模板真实策略组名
 
 mixed-port: 7890
 allow-lan: false
@@ -47,13 +50,34 @@ rule-providers:
     behavior: classical
     format: text
     path: ./rules/apns.list
+  apns-domain-mrs:
+    type: file
+    behavior: domain
+    format: mrs
+    path: ./mrs/apns-domain.mrs
+  apns-ipcidr-mrs:
+    type: file
+    behavior: ipcidr
+    format: mrs
+    path: ./mrs/apns-ipcidr.mrs
+  security-direct-domain-mrs:
+    type: file
+    behavior: domain
+    format: mrs
+    path: ./mrs/security-direct-domain.mrs
+  security-direct-ipcidr-mrs:
+    type: file
+    behavior: ipcidr
+    format: mrs
+    path: ./mrs/security-direct-ipcidr.mrs
 
 rules:
   - "RULE-SET,apns-pure,🔔 APNs"
+  - "RULE-SET,apns-domain-mrs,🔔 APNs"
+  - "RULE-SET,apns-ipcidr-mrs,🔔 APNs,no-resolve"
   - "AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),🔔 APNs"
-  - "DOMAIN-SUFFIX,ccb.com,🎯 全球直连"
-  - "DOMAIN-SUFFIX,cmpassport.com,🎯 全球直连"
+  - "RULE-SET,security-direct-domain-mrs,🎯 全球直连"
+  - "RULE-SET,security-direct-ipcidr-mrs,🎯 全球直连,no-resolve"
   - "DOMAIN-SUFFIX,openai.com,🚀 节点选择"
-  - "IP-CIDR,192.168.0.0/16,🎯 全球直连,no-resolve"
   - "PROCESS-NAME,obs64.exe,DIRECT"
   - "MATCH,🐟 漏网之鱼"

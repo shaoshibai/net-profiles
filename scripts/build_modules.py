@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from typing import Any
 import yaml
@@ -22,6 +25,7 @@ from dialects import (  # noqa: E402
     render_classical,
     render_egern_yaml,
     render_subconverter_ruleset,
+    write_mrs_sources,
 )
 from ir import (  # noqa: E402
     Diagnostic,
@@ -53,6 +57,15 @@ TOWER_END_MARKER = "; >>> AUTO-SYNC:BANK-AND-CARRIER:END <<<"
 _TIER0_HEADER_RE = re.compile(r"^;\s*=+\s*前置基础")
 _TIER_HEADER_RE = re.compile(r"^;\s*=+\s*第\s*(\d+)\s*级")
 _TIER_TAG_RE = re.compile(r"@tier:(\d+)")
+
+# 仅匹配指向本仓库自身（shaoshibai/net-profiles）的 GitHub Raw URL 分支段，绝不误改第三方源（如 MetaCubeX）
+# 注：经全仓扫描，当前 runtime 产物（tower-main.ini / source / modules）中自引用链接为 0 条（13 条仅在 README.md）；
+# 保留该重写逻辑以确保未来任何产物新增本仓自引用链接时自动对齐 release 分支。
+SELF_REPO_SLUG = "shaoshibai/net-profiles"
+SELF_RAW_URL_RE = re.compile(
+    rf"(https://raw\.githubusercontent\.com/{re.escape(SELF_REPO_SLUG)}/)"
+    rf"(?:refs/heads/)?(?:main|ai-sandbox)/"
+)
 
 DESKTOP_JS_TEMPLATE = """__JS_BANNER__
 // 适用于 Clash Verge Rev / Mihomo Party (Clash Party) 全局扩展脚本（Global Extend Script）
@@ -484,6 +497,8 @@ def compile_pipeline(
     return {
         "cfg": cfg,
         "apns_pure_ir": apns_pure_ir,
+        "apns_5223_ir": apns_5223_ir,
+        "quic_block_ir": quic_block_ir,
         "synced_direct_ir": synced_direct_ir,
         "desktop_process_ir": desktop_process_ir,
         "tower_inline_ir": tower_inline_ir,
@@ -1073,12 +1088,12 @@ def replace_sync_block(
     return pattern.sub(lambda m: f"{m.group(1)}{block}{m.group(3)}", content, count=1)
 
 
-def sync_tower_ini(
+def render_synced_tower_ini(
     lowered_apns: list[LoweredRule],
     lowered_direct: list[LoweredRule],
     *,
     ini_path: Path = TOWER_INI_FILE,
-) -> None:
+) -> str:
     if not ini_path.exists():
         raise FileNotFoundError(f"未找到塔台模板文件: {ini_path}")
 
@@ -1087,14 +1102,179 @@ def sync_tower_ini(
     updated = replace_sync_block(content, APNS_START_MARKER, APNS_END_MARKER, apns_block)
 
     bank_block = "\n".join(render_subconverter_ruleset(r) for r in lowered_direct)
-    updated = replace_sync_block(
-        updated, TOWER_START_MARKER, TOWER_END_MARKER, bank_block
-    )
+    return replace_sync_block(updated, TOWER_START_MARKER, TOWER_END_MARKER, bank_block)
 
+
+def sync_tower_ini(
+    lowered_apns: list[LoweredRule],
+    lowered_direct: list[LoweredRule],
+    *,
+    ini_path: Path = TOWER_INI_FILE,
+) -> None:
+    updated = render_synced_tower_ini(lowered_apns, lowered_direct, ini_path=ini_path)
     ini_path.write_text(updated, encoding="utf-8", newline="\n")
     print(
         f"Synced:    {ini_path.relative_to(ROOT)} "
         f"(APNs={len(lowered_apns)} rules, Bank/Carrier/Direct={len(lowered_direct)} rules)"
+    )
+
+
+def rewrite_self_raw_urls(content: str, release_ref: str | None) -> tuple[str, int]:
+    """仅重写指向本仓库自身的 GitHub Raw URL 分支段（/main/ -> /<release_ref>/）。"""
+    if not release_ref:
+        return content, 0
+    ref = release_ref.strip("/")
+    return SELF_RAW_URL_RE.subn(rf"\g<1>{ref}/", content)
+
+
+def build_mrs_rule_sets(result: dict[str, Any]) -> dict[str, list[RuleIR]]:
+    """从统一 IR 按本地模块语义组装 Mihomo .mrs 分桶输入集合。"""
+    cfg = result["cfg"]
+    apns_group: list[RuleIR] = list(result["apns_pure_ir"]) + [result["apns_5223_ir"]]
+
+    # 安全直连集合：bank/carrier/cn_extra 域名 + captive.apple.com + 私有/局域网 CIDR + 桌面进程（残余跳过）
+    security_direct: list[RuleIR] = list(result["synced_direct_ir"])
+    security_direct.append(
+        RuleIR(
+            rule_type=RuleType.DOMAIN,
+            value="captive.apple.com",
+            policy="🎯 全球直连",
+            loc=SourceLoc("source/security-source.yaml", 67, "security-source", 2),
+        )
+    )
+    private_cidrs = dedup(
+        cfg.get("desktop_tun_bypass", {}).get("route_exclude_cidrs", cfg["lan_cidrs"])
+    )
+    for cidr in private_cidrs:
+        rt = RuleType.IP_CIDR6 if ":" in cidr else RuleType.IP_CIDR
+        security_direct.append(
+            RuleIR(
+                rule_type=rt,
+                value=cidr,
+                policy="🎯 全球直连",
+                options=("no-resolve",),
+                loc=SourceLoc("source/security-source.yaml", 190, "security-source", 5),
+            )
+        )
+    security_direct.extend(result["desktop_process_ir"])
+
+    return {
+        "apns": apns_group,
+        "security-direct": security_direct,
+    }
+
+
+def _git_head_sha(root: Path = ROOT) -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=root, text=True, stderr=subprocess.DEVNULL
+        ).strip()
+        return out or "unknown"
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _artifact_category(rel_posix: str) -> str:
+    if rel_posix.startswith("modules/"):
+        return "module"
+    if rel_posix.startswith("rules/"):
+        return "ruleset"
+    if rel_posix.startswith("subconverter/"):
+        return "subconverter"
+    if rel_posix.startswith("mrs/"):
+        return "mrs"
+    return "other"
+
+
+def write_manifest(
+    dist_dir: Path,
+    *,
+    release_ref: str | None,
+    rule_counts: dict[str, int],
+    self_raw_rewrites: int,
+    mrs_meta_path: Path | None = None,
+) -> Path:
+    """扫描 dist_dir 中全部发布产物（排除隐藏目录与 manifest.json 自身）生成 manifest.json。"""
+    mrs_targets: dict[str, dict[str, Any]] = {}
+    if mrs_meta_path and mrs_meta_path.exists():
+        meta_doc = json.loads(mrs_meta_path.read_text(encoding="utf-8"))
+        mrs_targets = meta_doc.get("mrs_targets", {})
+
+    artifacts: list[dict[str, Any]] = []
+    for file_path in sorted(dist_dir.rglob("*")):
+        if not file_path.is_file():
+            continue
+        rel = file_path.relative_to(dist_dir)
+        # 排除隐藏目录（如 .mrs-src/）与 manifest.json 自身
+        if any(part.startswith(".") for part in rel.parts) or rel.as_posix() == "manifest.json":
+            continue
+        rel_posix = rel.as_posix()
+        entry: dict[str, Any] = {
+            "path": rel_posix,
+            "category": _artifact_category(rel_posix),
+            "bytes": file_path.stat().st_size,
+            "sha256": _file_sha256(file_path),
+        }
+        if rel_posix in rule_counts:
+            entry["rule_count"] = rule_counts[rel_posix]
+        if rel_posix.startswith("mrs/"):
+            fname = file_path.name
+            meta = mrs_targets.get(fname, {})
+            if "behavior" in meta:
+                entry["behavior"] = meta["behavior"]
+            elif fname.endswith("-domain.mrs"):
+                entry["behavior"] = "domain"
+            elif fname.endswith("-ipcidr.mrs"):
+                entry["behavior"] = "ipcidr"
+            if "rule_count" in meta:
+                entry["rule_count"] = meta["rule_count"]
+        artifacts.append(entry)
+
+    manifest = {
+        "schema_version": 1,
+        "source_commit": _git_head_sha(ROOT),
+        "release_ref": release_ref or "main",
+        "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "self_raw_url_rewrites": self_raw_rewrites,
+        "artifacts": artifacts,
+    }
+    manifest_path = dist_dir / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    print(f"Manifest:  {manifest_path} ({len(artifacts)} artifacts)")
+    return manifest_path
+
+
+def finalize_manifest(dist_dir: Path, *, mrs_meta_path: Path | None = None) -> Path:
+    """在 .mrs 编译完成后刷新 dist/manifest.json，补全 mrs/*.mrs 的大小、条数与 sha256。"""
+    manifest_path = dist_dir / "manifest.json"
+    existing: dict[str, Any] = {}
+    if manifest_path.exists():
+        existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    existing_rule_counts = {
+        item["path"]: item["rule_count"]
+        for item in existing.get("artifacts", [])
+        if "path" in item and "rule_count" in item
+    }
+    meta_candidate = mrs_meta_path or (dist_dir / ".mrs-src" / "meta.json")
+    return write_manifest(
+        dist_dir,
+        release_ref=existing.get("release_ref"),
+        rule_counts=existing_rule_counts,
+        self_raw_rewrites=int(existing.get("self_raw_url_rewrites", 0)),
+        mrs_meta_path=meta_candidate if meta_candidate.exists() else None,
     )
 
 
@@ -1128,12 +1308,44 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="将 WARN 同样视为非零退出码（默认仅 ERROR 返回退出码 1）",
     )
+    parser.add_argument(
+        "--dist-dir",
+        type=Path,
+        default=None,
+        help="将全部可订阅产物装配到自包含发布目录（如 dist/），不修改源码工作区",
+    )
+    parser.add_argument(
+        "--release-ref",
+        default=None,
+        help="配合 --dist-dir 使用：将产物中指向本仓库自身的 Raw URL 分支段重写为指定 ref（如 release）",
+    )
+    parser.add_argument(
+        "--emit-mrs-src",
+        type=Path,
+        default=None,
+        help="导出供 mihomo convert-ruleset 编译的 .txt 中间源目录（传 --dist-dir 时默认同步输出到 <dist-dir>/.mrs-src）",
+    )
+    parser.add_argument(
+        "--finalize-manifest",
+        type=Path,
+        default=None,
+        help="刷新指定 dist 目录的 manifest.json（纳入新编译的 mrs/*.mrs 字节大小与 sha256）",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     gh_actions = os.environ.get("GITHUB_ACTIONS") == "true"
+
+    if args.finalize_manifest is not None:
+        dist_target = (
+            args.finalize_manifest
+            if args.finalize_manifest.is_absolute()
+            else ROOT / args.finalize_manifest
+        )
+        finalize_manifest(dist_target)
+        return 0
 
     result = compile_pipeline()
     diags: list[Diagnostic] = result["diagnostics"]
@@ -1165,42 +1377,118 @@ def main(argv: list[str] | None = None) -> int:
     cfg = result["cfg"]
     lowered = result["lowered"]
 
-    outputs = {
+    rel_outputs: dict[str, str] = {
         # 6 份升级后的基础安全底座
-        ROOT / "modules" / "egern" / "security-base.yaml": build_egern(cfg),
-        ROOT / "modules" / "mihomo" / "security-override.yaml": build_mihomo(
+        "modules/egern/security-base.yaml": build_egern(cfg),
+        "modules/mihomo/security-override.yaml": build_mihomo(
             cfg, lowered["mihomo"]["quic"]
         ),
-        ROOT / "modules" / "mihomo" / "desktop-override.js": build_mihomo_desktop_js(
+        "modules/mihomo/desktop-override.js": build_mihomo_desktop_js(
             cfg,
             lowered["mihomo_desktop"]["apns"],
             lowered["mihomo_desktop"]["quic"],
             lowered["mihomo_desktop"]["process"],
         ),
-        ROOT / "modules" / "stash" / "security-base.stoverride": build_stash(
+        "modules/stash/security-base.stoverride": build_stash(
             cfg, lowered["stash"]["quic"]
         ),
-        ROOT / "modules" / "surge" / "security-base.sgmodule": build_surge(cfg),
-        ROOT / "modules" / "shadowrocket" / "security-base.module": build_shadowrocket(cfg),
+        "modules/surge/security-base.sgmodule": build_surge(cfg),
+        "modules/shadowrocket/security-base.module": build_shadowrocket(cfg),
         # 5 份独立解耦 APNs 守卫模块
-        ROOT / "modules" / "egern" / "apns-guard.yaml": build_egern_apns_guard(
+        "modules/egern/apns-guard.yaml": build_egern_apns_guard(
             cfg, lowered["egern"]["apns"]
         ),
-        ROOT / "modules" / "mihomo" / "apns-guard.yaml": build_mihomo_apns_guard(
+        "modules/mihomo/apns-guard.yaml": build_mihomo_apns_guard(
             cfg, lowered["mihomo"]["apns"]
         ),
-        ROOT / "modules" / "stash" / "apns-guard.stoverride": build_stash_apns_guard(
+        "modules/stash/apns-guard.stoverride": build_stash_apns_guard(
             cfg, lowered["stash"]["apns"]
         ),
-        ROOT / "modules" / "surge" / "apns-guard.sgmodule": build_surge_apns_guard(
+        "modules/surge/apns-guard.sgmodule": build_surge_apns_guard(
             cfg, lowered["surge"]["apns"]
         ),
-        ROOT / "modules" / "shadowrocket" / "apns-guard.module": build_shadowrocket_apns_guard(
+        "modules/shadowrocket/apns-guard.module": build_shadowrocket_apns_guard(
             cfg, lowered["shadowrocket"]["apns"]
         ),
     }
 
-    for path, content in outputs.items():
+    # 模式 A：指定 --dist-dir 时，装配自包含发布目录（绝不改动源码工作区）
+    if args.dist_dir is not None:
+        dist_dir = args.dist_dir if args.dist_dir.is_absolute() else ROOT / args.dist_dir
+        dist_dir.mkdir(parents=True, exist_ok=True)
+        total_rewrites = 0
+
+        for rel_path, content in rel_outputs.items():
+            rewritten, n_rw = rewrite_self_raw_urls(content, args.release_ref)
+            total_rewrites += n_rw
+            out_path = dist_dir / rel_path
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(rewritten, encoding="utf-8", newline="\n")
+            print(f"Dist file: {rel_path}")
+
+        # 拷贝纯规则源 rules/apns.list
+        apns_txt = APNS_RULES_FILE.read_text(encoding="utf-8")
+        apns_txt, n_rw = rewrite_self_raw_urls(apns_txt, args.release_ref)
+        total_rewrites += n_rw
+        dist_apns = dist_dir / "rules" / "apns.list"
+        dist_apns.parent.mkdir(parents=True, exist_ok=True)
+        dist_apns.write_text(apns_txt, encoding="utf-8", newline="\n")
+        print("Dist file: rules/apns.list")
+
+        # 输出同步后的 subconverter/tower-main.ini
+        tower_txt = render_synced_tower_ini(
+            lowered["subconverter"]["apns"],
+            lowered["subconverter"]["synced_direct"],
+        )
+        tower_txt, n_rw = rewrite_self_raw_urls(tower_txt, args.release_ref)
+        total_rewrites += n_rw
+        dist_tower = dist_dir / "subconverter" / "tower-main.ini"
+        dist_tower.parent.mkdir(parents=True, exist_ok=True)
+        dist_tower.write_text(tower_txt, encoding="utf-8", newline="\n")
+        print("Dist file: subconverter/tower-main.ini")
+
+        if args.release_ref:
+            print(
+                f"Rewrite:   release_ref='{args.release_ref}' "
+                f"(self-referencing raw URLs rewritten={total_rewrites})"
+            )
+
+        # 导出 .mrs 编译中间源（显式路径或默认 <dist-dir>/.mrs-src）
+        mrs_src_dir = (
+            (args.emit_mrs_src if args.emit_mrs_src.is_absolute() else ROOT / args.emit_mrs_src)
+            if args.emit_mrs_src is not None
+            else (dist_dir / ".mrs-src")
+        )
+        write_mrs_sources(build_mrs_rule_sets(result), mrs_src_dir)
+
+        rule_counts = {
+            "rules/apns.list": len(result["apns_pure_ir"]),
+            "subconverter/tower-main.ini": len(result["tower_inline_ir"]),
+            "modules/egern/apns-guard.yaml": len(lowered["egern"]["apns"]),
+            "modules/mihomo/apns-guard.yaml": len(lowered["mihomo"]["apns"]),
+            "modules/stash/apns-guard.stoverride": len(lowered["stash"]["apns"]),
+            "modules/surge/apns-guard.sgmodule": len(lowered["surge"]["apns"]),
+            "modules/shadowrocket/apns-guard.module": len(lowered["shadowrocket"]["apns"]),
+            "modules/mihomo/security-override.yaml": len(lowered["mihomo"]["quic"]),
+            "modules/stash/security-base.stoverride": len(lowered["stash"]["quic"]),
+            "modules/mihomo/desktop-override.js": (
+                len(lowered["mihomo_desktop"]["apns"])
+                + len(lowered["mihomo_desktop"]["quic"])
+                + len(lowered["mihomo_desktop"]["process"])
+            ),
+        }
+        write_manifest(
+            dist_dir,
+            release_ref=args.release_ref,
+            rule_counts=rule_counts,
+            self_raw_rewrites=total_rewrites,
+            mrs_meta_path=mrs_src_dir / "meta.json",
+        )
+        return 0
+
+    # 模式 B：默认行为（与 P0 100% 保持一致：生成 11 份模块并同步 tower-main.ini）
+    for rel_path, content in rel_outputs.items():
+        path = ROOT / rel_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8", newline="\n")
         print(f"Generated: {path.relative_to(ROOT)}")
@@ -1209,8 +1497,18 @@ def main(argv: list[str] | None = None) -> int:
         lowered["subconverter"]["apns"],
         lowered["subconverter"]["synced_direct"],
     )
+
+    if args.emit_mrs_src is not None:
+        mrs_src_dir = (
+            args.emit_mrs_src
+            if args.emit_mrs_src.is_absolute()
+            else ROOT / args.emit_mrs_src
+        )
+        write_mrs_sources(build_mrs_rule_sets(result), mrs_src_dir)
+
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

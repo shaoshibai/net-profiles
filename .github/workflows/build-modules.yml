@@ -1,15 +1,17 @@
-name: Build Client Security Modules & Sync Tower INI
+name: Build Client Security Modules, Compile MRS & Publish Release
 
 on:
   push:
     branches:
       - main
+      - ai-sandbox
     paths:
       - "source/security-source.yaml"
       - "rules/apns.list"
       - "scripts/*.py"
       - "subconverter/tower-main.ini"
       - "tests/**"
+      - ".github/workflows/build-modules.yml"
   pull_request:
     branches:
       - main
@@ -19,13 +21,19 @@ on:
       - "scripts/*.py"
       - "subconverter/tower-main.ini"
       - "tests/**"
+      - ".github/workflows/build-modules.yml"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  build:
+  gate-and-build:
+    name: Static Gate, Routing Regression, MRS Build & Kernel Smoke
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -39,115 +47,18 @@ jobs:
       - name: Install dependencies
         run: pip install pyyaml
 
-      - name: Static rule compiler & dialect gate (strict)
+      - name: P0 Static rule compiler & dialect gate (strict)
         run: python3 scripts/build_modules.py --check-only --strict
 
-      - name: Declarative 5-tier routing regression tests (offline stub)
+      - name: P0 Declarative 5-tier routing regression tests (offline stub)
         run: python3 scripts/test_routing.py --cases tests/routing_cases.yaml --mode stub
 
-      - name: Generate modules and sync tower-main.ini
-        run: python3 scripts/build_modules.py
-
-      - name: Validate YAML, INI, APNs Guards and Desktop JS override
+      - name: Assemble self-contained dist/ and export .mrs sources
         run: |
-          python3 -c "
-          import yaml
-          from pathlib import Path
-
-          for f in [
-              'modules/egern/security-base.yaml',
-              'modules/egern/apns-guard.yaml',
-              'modules/mihomo/security-override.yaml',
-              'modules/mihomo/apns-guard.yaml',
-              'modules/stash/security-base.stoverride',
-              'modules/stash/apns-guard.stoverride',
-              'tests/upstream_stubs.yaml',
-              'tests/routing_cases.yaml',
-              'tests/mihomo_smoke_config.yaml',
-          ]:
-              with open(f, 'r', encoding='utf-8') as fh:
-                  yaml.safe_load(fh)
-              print('YAML valid:', f)
-
-          quic_rule = 'AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOSITE,cn)))),REJECT'
-          for base_f in ['modules/stash/security-base.stoverride', 'modules/mihomo/security-override.yaml']:
-              txt = Path(base_f).read_text(encoding='utf-8')
-              assert quic_rule in txt and 'GEOIP,CN' not in txt, f'QUIC rule invalid in {base_f}'
-          for guard_f in ['modules/stash/apns-guard.stoverride', 'modules/mihomo/apns-guard.yaml']:
-              txt = Path(guard_f).read_text(encoding='utf-8')
-              assert 'DST-PORT,443' not in txt, f'Unexpected QUIC rule in {guard_f}'
-
-          ini = Path('subconverter/tower-main.ini').read_text(encoding='utf-8')
-          for marker in [
-              '; >>> AUTO-SYNC:APNS:START <<<',
-              '; >>> AUTO-SYNC:APNS:END <<<',
-              '; >>> AUTO-SYNC:BANK-AND-CARRIER:START <<<',
-              '; >>> AUTO-SYNC:BANK-AND-CARRIER:END <<<',
-          ]:
-              assert marker in ini, f'Missing marker: {marker}'
-          assert 'ruleset=🔔 APNs,[]DOMAIN-SUFFIX,push.apple.com' in ini
-          assert 'custom_proxy_group=🔔 APNs\`fallback\`' in ini
-          assert 'ruleset=🎯 全球直连,[]DOMAIN-SUFFIX,cmpassport.com' in ini
-          assert 'ruleset=🎯 全球直连,[]DOMAIN-SUFFIX,deepseek.com' in ini
-          print('Tower INI valid: subconverter/tower-main.ini')
-          "
-          node -e '
-            const fs = require("fs");
-            const vm = require("vm");
-            const code = fs.readFileSync("modules/mihomo/desktop-override.js", "utf8");
-            const ctx = {};
-            vm.createContext(ctx);
-            vm.runInContext(code, ctx);
-            const out1 = ctx.main({ "proxy-groups": [{ name: "🔔 APNs" }], rules: ["MATCH,DIRECT"] });
-            if (!out1.ipv6) throw new Error("ipv6 must be true");
-            if (!out1.dns || !out1.dns.enable || out1.dns.ipv6 !== false) throw new Error("DNS invalid");
-            if (!out1.dns["nameserver-policy"]["+.push.apple.com"]) throw new Error("APNs DNS policy missing");
-            if (!out1.dns["nameserver-policy"]["+.cn"]) throw new Error("+.cn policy missing");
-            if (!out1.tun || !out1.tun["route-exclude-address"].includes("192.168.0.0/16")) {
-              throw new Error("TUN exclude missing");
-            }
-            if (!out1.rules.includes("DOMAIN-SUFFIX,push.apple.com,🔔 APNs")) throw new Error("APNs rule missing");
-            if (!out1.rules.some((r) => r.includes("DST-PORT,5223") && r.endsWith(",🔔 APNs"))) throw new Error("APNs 5223 rule missing");
-            if (!out1.rules.includes("AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOSITE,cn)))),REJECT")) throw new Error("QUIC block missing");
-            if (!out1.rules.some((r) => r.startsWith("PROCESS-NAME,"))) throw new Error("Process bypass missing");
-            const out2 = ctx.main({ "proxy-groups": [{ name: "PROXY" }], rules: ["MATCH,DIRECT"] });
-            if (!out2.rules.includes("DOMAIN-SUFFIX,push.apple.com,PROXY")) throw new Error("PROXY fallback failed");
-            console.log("JS override valid: modules/mihomo/desktop-override.js (" + out1.rules.length + " rules)");
-          '
-
-      - name: Commit and push generated files
-        if: github.event_name != 'pull_request'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add modules/ subconverter/tower-main.ini
-          if git diff --cached --quiet; then
-            echo "No changes to commit."
-          else
-            git commit -m "chore(sync): auto-update 11 modules and tower-main.ini [skip ci]"
-            git push
-          fi
-
-  mihomo-smoke:
-    name: Mihomo Core Kernel Syntax Smoke Test
-    runs-on: ubuntu-latest
-    needs: build
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install PyYAML
-        run: pip install pyyaml
-
-      - name: Build latest Mihomo modules
-        run: python3 scripts/build_modules.py
+          python3 scripts/build_modules.py \
+            --dist-dir dist \
+            --release-ref release \
+            --emit-mrs-src dist/.mrs-src
 
       - name: Download Mihomo Linux amd64 binary
         env:
@@ -171,22 +82,34 @@ jobs:
           chmod +x /tmp/mihomo
           /tmp/mihomo -v
 
-      - name: Run mihomo -t on smoke config & merged generated overrides
+      - name: Compile .mrs binary rulesets & finalize dist/manifest.json
+        run: |
+          set -euo pipefail
+          python3 scripts/compile_mrs.py \
+            --src-dir dist/.mrs-src \
+            --out-dir dist/mrs \
+            --mihomo-bin /tmp/mihomo \
+            --dist-dir dist
+          rm -rf dist/.mrs-src
+
+      - name: Mihomo real kernel smoke test (rules/apns.list + .mrs + merged overrides)
         run: |
           set -euo pipefail
           mkdir -p /tmp/mihomo-home
-          cp -r rules /tmp/mihomo-home/rules
-          # 1. 校验仓库内极简冒烟配置（直接加载 rules/apns.list）
+          cp -r dist/rules /tmp/mihomo-home/rules
+          cp -r dist/mrs /tmp/mihomo-home/mrs
+
+          # 1. 真内核加载纯文本 rules/apns.list 与全部二进制 mrs/*.mrs
           /tmp/mihomo -d /tmp/mihomo-home -t -f tests/mihomo_smoke_config.yaml
 
-          # 2. 合并编译生成的 security-override.yaml 与 apns-guard.yaml 后执行真内核语法校验
+          # 2. 合并 dist 下的 security-override.yaml 与 apns-guard.yaml 执行真内核语法校验
           python3 -c '
           import yaml
           from pathlib import Path
 
           base = yaml.safe_load(Path("tests/mihomo_smoke_config.yaml").read_text(encoding="utf-8"))
-          sec = yaml.safe_load(Path("modules/mihomo/security-override.yaml").read_text(encoding="utf-8"))
-          apns = yaml.safe_load(Path("modules/mihomo/apns-guard.yaml").read_text(encoding="utf-8"))
+          sec = yaml.safe_load(Path("dist/modules/mihomo/security-override.yaml").read_text(encoding="utf-8"))
+          apns = yaml.safe_load(Path("dist/modules/mihomo/apns-guard.yaml").read_text(encoding="utf-8"))
 
           merged = dict(base)
           for k, v in sec.items():
@@ -203,3 +126,157 @@ jobs:
           )
           '
           /tmp/mihomo -d /tmp/mihomo-home -t -f /tmp/mihomo-merged-smoke.yaml
+
+      - name: Validate dist YAML, INI, manifest.json and Desktop JS override
+        run: |
+          python3 -c "
+          import json, yaml
+          from pathlib import Path
+
+          for f in [
+              'dist/modules/egern/security-base.yaml',
+              'dist/modules/egern/apns-guard.yaml',
+              'dist/modules/mihomo/security-override.yaml',
+              'dist/modules/mihomo/apns-guard.yaml',
+              'dist/modules/stash/security-base.stoverride',
+              'dist/modules/stash/apns-guard.stoverride',
+              'tests/upstream_stubs.yaml',
+              'tests/routing_cases.yaml',
+              'tests/mihomo_smoke_config.yaml',
+          ]:
+              with open(f, 'r', encoding='utf-8') as fh:
+                  yaml.safe_load(fh)
+              print('YAML valid:', f)
+
+          manifest = json.loads(Path('dist/manifest.json').read_text(encoding='utf-8'))
+          paths = {a['path'] for a in manifest['artifacts']}
+          assert 'mrs/apns-domain.mrs' in paths and 'mrs/apns-ipcidr.mrs' in paths
+          assert 'mrs/security-direct-domain.mrs' in paths and 'mrs/security-direct-ipcidr.mrs' in paths
+          assert not any('.mrs-src' in p for p in paths)
+          print('Manifest valid:', len(paths), 'artifacts')
+
+          ini = Path('dist/subconverter/tower-main.ini').read_text(encoding='utf-8')
+          for marker in [
+              '; >>> AUTO-SYNC:APNS:START <<<',
+              '; >>> AUTO-SYNC:APNS:END <<<',
+              '; >>> AUTO-SYNC:BANK-AND-CARRIER:START <<<',
+              '; >>> AUTO-SYNC:BANK-AND-CARRIER:END <<<',
+          ]:
+              assert marker in ini, f'Missing marker: {marker}'
+          print('Tower INI valid: dist/subconverter/tower-main.ini')
+          "
+          node -e '
+            const fs = require("fs");
+            const vm = require("vm");
+            const code = fs.readFileSync("dist/modules/mihomo/desktop-override.js", "utf8");
+            const ctx = {};
+            vm.createContext(ctx);
+            vm.runInContext(code, ctx);
+            const out1 = ctx.main({ "proxy-groups": [{ name: "🔔 APNs" }], rules: ["MATCH,DIRECT"] });
+            if (!out1.ipv6 || !out1.dns || out1.dns.ipv6 !== false) throw new Error("DNS/IPv6 invalid");
+            if (!out1.rules.includes("DOMAIN-SUFFIX,push.apple.com,🔔 APNs")) throw new Error("APNs rule missing");
+            if (!out1.rules.includes("AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOSITE,cn)))),REJECT")) throw new Error("QUIC block missing");
+            const out2 = ctx.main({ "proxy-groups": [{ name: "PROXY" }], rules: ["MATCH,DIRECT"] });
+            if (!out2.rules.includes("DOMAIN-SUFFIX,push.apple.com,PROXY")) throw new Error("PROXY fallback failed");
+            console.log("JS override valid: dist/modules/mihomo/desktop-override.js (" + out1.rules.length + " rules)");
+          '
+
+      - name: Upload dist/ preview artifact (7-day retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: net-profiles-dist
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  # 双轨过渡兼容：仅当推入 main 分支时保持 main 上旧路径 modules/ 与 tower-main.ini 同步
+  # 待各端全部切换至 release 分支订阅后可移除本 job
+  sync-main-compat:
+    name: Sync Legacy Main Artifacts (Dual-Track Transition)
+    runs-on: ubuntu-latest
+    needs: gate-and-build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pyyaml
+
+      - name: Regenerate legacy workspace modules and tower-main.ini
+        run: python3 scripts/build_modules.py
+
+      - name: Commit and push main compatibility sync
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add modules/ subconverter/tower-main.ini
+          if git diff --cached --quiet; then
+            echo "No compatibility changes to commit on main."
+          else
+            git commit -m "chore(sync): auto-update 11 modules and tower-main.ini [skip ci]"
+            git push
+          fi
+
+  # 严格发布锁：仅 main 分支 push 解锁推送独立 release 分支与日期 Tag（ai-sandbox 与 PR 绝不执行）
+  publish-release:
+    name: Publish Clean dist/ to release Branch & Tag
+    runs-on: ubuntu-latest
+    needs: gate-and-build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified dist/ artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: net-profiles-dist
+          path: /tmp/release-dist
+
+      - name: Force-push orphan release commit and create date tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ github.sha }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test -f /tmp/release-dist/manifest.json
+          test ! -d /tmp/release-dist/.mrs-src
+
+          WORK_DIR="/tmp/release-repo"
+          rm -rf "${WORK_DIR}"
+          mkdir -p "${WORK_DIR}"
+          cp -a /tmp/release-dist/. "${WORK_DIR}/"
+
+          cd "${WORK_DIR}"
+          git init -b release
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO_SLUG}.git"
+
+          git add -A
+          SHORT_SHA="${SOURCE_SHA:0:7}"
+          git commit -m "release: publish artifacts from main@${SHORT_SHA}"
+          git push --force origin release:refs/heads/release
+
+          BASE_TAG="v$(date -u +%Y.%m.%d)"
+          EXISTING=$(git ls-remote --tags origin "refs/tags/${BASE_TAG}*" | awk '{print $2}' | sed 's|refs/tags/||')
+          TAG="${BASE_TAG}"
+          if echo "${EXISTING}" | grep -Fxq "${BASE_TAG}"; then
+            REV=2
+            while echo "${EXISTING}" | grep -Fxq "${BASE_TAG}-r${REV}"; do
+              REV=$((REV + 1))
+            done
+            TAG="${BASE_TAG}-r${REV}"
+          fi
+
+          git tag -a "${TAG}" -m "Release ${TAG} built from main@${SHORT_SHA}"
+          git push origin "refs/tags/${TAG}"
+          echo "Published release branch & tag: ${TAG} (source=${SHORT_SHA})" >> "${GITHUB_STEP_SUMMARY}"

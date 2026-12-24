@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
 import ipaddress
+import json
 from pathlib import Path
 import re
 import sys
@@ -33,9 +35,11 @@ from ir import (  # noqa: E402
     normalize_domain,
     parse_list_file,
     parse_rule_line,
+    parse_upstream_content,
 )
 
 DEFAULT_STUBS_FILE = ROOT / "tests" / "upstream_stubs.yaml"
+DEFAULT_UPSTREAM_CACHE = ROOT / ".cache" / "upstream"
 
 
 @dataclass(frozen=True)
@@ -158,28 +162,60 @@ def _match_port(port_spec: str, dst_port: int) -> bool:
     return False
 
 
-def _match_wildcard(pattern: str, host: str) -> bool:
+def _compile_wildcard(pattern: str) -> re.Pattern[str]:
     escaped = re.escape(pattern)
     regex = "^" + escaped.replace(r"\*", ".*").replace(r"\?", ".") + "$"
-    return re.match(regex, host) is not None
+    return re.compile(regex)
 
 
 class RoutingSimulator:
-    """按首条命中（First-Match）原则执行严格 no-resolve 语义的离线分流模拟器。"""
+    """按首条命中（First-Match）原则执行严格 no-resolve 语义的离线/在线分流模拟器。"""
 
     def __init__(self, rules: list[RuleIR], env: MockEnv) -> None:
         self.rules = rules
         self.env = env
+        self._net_cache: dict[str, ipaddress.IPv4Network | ipaddress.IPv6Network | None] = {}
+        self._wildcard_cache: dict[str, re.Pattern[str]] = {}
+        self._regex_cache: dict[str, re.Pattern[str] | None] = {}
+        self._precompile(rules)
+
+    def _precompile(self, rules: list[RuleIR]) -> None:
+        for rule in rules:
+            rt = rule.rule_type
+            val = rule.value
+            if rt in (RuleType.IP_CIDR, RuleType.IP_CIDR6):
+                if val not in self._net_cache:
+                    try:
+                        self._net_cache[val] = ipaddress.ip_network(val, strict=False)
+                    except ValueError:
+                        self._net_cache[val] = None
+            elif rt == RuleType.DOMAIN_WILDCARD:
+                if val not in self._wildcard_cache:
+                    self._wildcard_cache[val] = _compile_wildcard(val)
+            elif rt == RuleType.DOMAIN_REGEX:
+                if val not in self._regex_cache:
+                    try:
+                        self._regex_cache[val] = re.compile(val)
+                    except re.error:
+                        self._regex_cache[val] = None
+            if rule.children:
+                self._precompile(list(rule.children))
 
     def match(self, req: ProbeRequest) -> MatchResult:
         norm_host = normalize_domain(req.host) if req.host else None
         current_ips: list[str] = [req.dst_ip] if req.dst_ip else []
+        parsed_ips: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+        if current_ips:
+            try:
+                parsed_ips = [ipaddress.ip_address(current_ips[0])]
+            except ValueError:
+                parsed_ips = []
         dns_resolved = False
         dns_trigger_rule: RuleIR | None = None
         trace: list[TraceEvent] = []
 
         def ensure_ips(rule: RuleIR, top_rule: RuleIR) -> list[str]:
-            nonlocal current_ips, dns_resolved, dns_trigger_rule
+            nonlocal current_ips, parsed_ips, dns_resolved, dns_trigger_rule
             if current_ips:
                 # 已有 IP（纯 IP 连接或前序规则已触发解析并缓存），直接复用
                 return current_ips
@@ -206,12 +242,43 @@ class RoutingSimulator:
                 )
             )
             current_ips = resolved
+            parsed_ips = []
+            for ip_s in resolved:
+                try:
+                    parsed_ips.append(ipaddress.ip_address(ip_s))
+                except ValueError:
+                    continue
             return current_ips
+
+        net_cache = self._net_cache
+        wc_cache = self._wildcard_cache
+        rx_cache = self._regex_cache
 
         def eval_rule(rule: RuleIR, top_rule: RuleIR) -> bool:
             rt = rule.rule_type
             val = rule.value
 
+            if rt == RuleType.DOMAIN_SUFFIX:
+                return norm_host is not None and (
+                    norm_host == val or norm_host.endswith("." + val)
+                )
+            if rt == RuleType.DOMAIN:
+                return norm_host is not None and norm_host == val
+            if rt == RuleType.DOMAIN_KEYWORD:
+                return norm_host is not None and val in norm_host
+            if rt == RuleType.DOMAIN_WILDCARD:
+                if norm_host is None:
+                    return False
+                pat = wc_cache.get(val)
+                if pat is None:
+                    pat = _compile_wildcard(val)
+                    wc_cache[val] = pat
+                return pat.match(norm_host) is not None
+            if rt == RuleType.DOMAIN_REGEX:
+                if norm_host is None:
+                    return False
+                pat = rx_cache.get(val)
+                return pat is not None and pat.search(norm_host) is not None
             if rt == RuleType.FINAL:
                 return True
             if rt == RuleType.AND:
@@ -222,19 +289,6 @@ class RoutingSimulator:
                 return len(rule.children) == 1 and not eval_rule(
                     rule.children[0], top_rule
                 )
-
-            if rt == RuleType.DOMAIN:
-                return norm_host is not None and norm_host == val
-            if rt == RuleType.DOMAIN_SUFFIX:
-                return norm_host is not None and (
-                    norm_host == val or norm_host.endswith("." + val)
-                )
-            if rt == RuleType.DOMAIN_KEYWORD:
-                return norm_host is not None and val in norm_host
-            if rt == RuleType.DOMAIN_WILDCARD:
-                return norm_host is not None and _match_wildcard(val, norm_host)
-            if rt == RuleType.DOMAIN_REGEX:
-                return norm_host is not None and re.search(val, norm_host) is not None
             if rt == RuleType.GEOSITE:
                 return self.env.matches_geosite(val, norm_host)
             if rt == RuleType.DEST_PORT:
@@ -248,13 +302,12 @@ class RoutingSimulator:
                 ips = ensure_ips(rule, top_rule)
                 if not ips:
                     return False
-                net = ipaddress.ip_network(val, strict=False)
-                for ip_str in ips:
-                    try:
-                        ip_obj = ipaddress.ip_address(ip_str)
-                    except ValueError:
-                        continue
-                    if ip_obj.version == net.version and ip_obj in net:
+                net = net_cache.get(val)
+                if net is None:
+                    return False
+                net_ver = net.version
+                for ip_obj in parsed_ips:
+                    if ip_obj.version == net_ver and ip_obj in net:
                         return True
                 return False
 
@@ -328,27 +381,80 @@ def _load_upstream_stubs(stubs_path: Path) -> dict[str, list[tuple[str, int]]]:
     return result
 
 
+# 进程内缓存：避免在 6 端矩阵回归时重复解析同一份 3 万+行的真实上游缓存文件
+_ONLINE_PARSE_CACHE: dict[tuple[str, int, str, int], list[RuleIR]] = {}
+
+
+def _load_upstream_cached_rules(
+    url: str,
+    cache_dir: Path,
+    index_map: dict[str, Any],
+    *,
+    policy: str,
+    tier: int,
+) -> list[RuleIR]:
+    """从 --upstream-cache 目录加载指定 URL 的真实下载快照并解析为 RuleIR。"""
+    entry = index_map.get(url)
+    if isinstance(entry, dict) and entry.get("file"):
+        cached_path = cache_dir / str(entry["file"])
+    else:
+        url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        cached_path = cache_dir / f"{url_hash}.txt"
+
+    if not cached_path.exists():
+        raise FileNotFoundError(
+            f"在线模式缺少上游缓存文件（{url}）：未找到 {cached_path}\n"
+            f"请先执行 python3 scripts/check_upstream.py --cache-dir {cache_dir}"
+        )
+
+    mtime_ns = cached_path.stat().st_mtime_ns
+    cache_key = (str(cached_path), mtime_ns, policy, tier)
+    if cache_key in _ONLINE_PARSE_CACHE:
+        return _ONLINE_PARSE_CACHE[cache_key]
+
+    text = cached_path.read_text(encoding="utf-8", errors="replace")
+    short_name = f"upstream-cache/{url.rsplit('/', 1)[-1]}"
+    parsed, _, _ = parse_upstream_content(
+        text,
+        source_name=short_name,
+        policy=policy,
+        tier=tier,
+    )
+    _ONLINE_PARSE_CACHE[cache_key] = parsed
+    return parsed
+
+
 def assemble_rules_from_tower_ini(
     ini_path: Path | str = TOWER_INI_FILE,
     *,
     mode: str = "stub",
     client: str | None = None,
     stubs_path: Path | str = DEFAULT_STUBS_FILE,
+    upstream_cache: Path | str = DEFAULT_UPSTREAM_CACHE,
     root: Path = ROOT,
 ) -> list[RuleIR]:
     """从 subconverter/tower-main.ini 按真实 5 级结构与 ruleset 顺序汇编可执行规则流。
 
     - mode="stub"：外部远程规则集从 tests/upstream_stubs.yaml 加载离线确定性样本；
+    - mode="online"：外部远程规则集从 upstream_cache（如 .cache/upstream）加载真实上游快照；
     - client 指定具体运行端（如 surge / egern / shadowrocket / stash / mihomo / mihomo_desktop）时，
       会自动前置该端经方言门禁编译出的模块规则（apns-guard / QUIC 拦截 / 桌面进程直连），
       真实复现各端运行时规则叠加顺序。
     """
     ini_file = Path(ini_path)
     stubs_file = Path(stubs_path)
-    if mode != "stub":
-        raise ValueError(f"当前仅支持离线确定性 mode='stub'，收到 mode='{mode}'")
+    cache_dir = Path(upstream_cache)
+    if mode not in ("stub", "online"):
+        raise ValueError(f"仅支持 mode='stub' 或 mode='online'，收到 mode='{mode}'")
 
-    stubs = _load_upstream_stubs(stubs_file)
+    stubs = _load_upstream_stubs(stubs_file) if mode == "stub" else {}
+    index_map: dict[str, Any] = {}
+    if mode == "online":
+        idx_file = cache_dir / "index.json"
+        if idx_file.exists():
+            idx_doc = json.loads(idx_file.read_text(encoding="utf-8"))
+            index_map = idx_doc.get("urls", {})
+
     rel_ini = (
         str(ini_file.relative_to(root)) if ini_file.is_relative_to(root) else str(ini_file)
     )
@@ -429,26 +535,36 @@ def assemble_rules_from_tower_ini(
             if not rule.only_targets or client is None or client in rule.only_targets:
                 assembled.append(rule)
         elif target.startswith("http://") or target.startswith("https://"):
-            if target not in stubs:
-                raise KeyError(
-                    f"离线 Stub 缺失外部规则源（{rel_ini}:{lineno}）：{target}\n"
-                    f"请在 {rel_stubs} 的 sources 中补充该 URL 的离线代表样本。"
-                )
-            for sample_line, sample_lineno in stubs[target]:
-                loc = SourceLoc(
-                    file=f"{rel_stubs} ({target.rsplit('/', 1)[-1]})",
-                    line=sample_lineno,
-                    module="upstream-stub",
+            if mode == "stub":
+                if target not in stubs:
+                    raise KeyError(
+                        f"离线 Stub 缺失外部规则源（{rel_ini}:{lineno}）：{target}\n"
+                        f"请在 {rel_stubs} 的 sources 中补充该 URL 的离线代表样本。"
+                    )
+                for sample_line, sample_lineno in stubs[target]:
+                    loc = SourceLoc(
+                        file=f"{rel_stubs} ({target.rsplit('/', 1)[-1]})",
+                        line=sample_lineno,
+                        module="upstream-stub",
+                        tier=current_tier,
+                    )
+                    rule = parse_rule_line(
+                        sample_line,
+                        loc=loc,
+                        has_policy=False,
+                        default_policy=policy,
+                    )
+                    if not rule.only_targets or client is None or client in rule.only_targets:
+                        assembled.append(rule)
+            else:
+                online_rules = _load_upstream_cached_rules(
+                    target,
+                    cache_dir,
+                    index_map,
+                    policy=policy,
                     tier=current_tier,
                 )
-                rule = parse_rule_line(
-                    sample_line,
-                    loc=loc,
-                    has_policy=False,
-                    default_policy=policy,
-                )
-                if not rule.only_targets or client is None or client in rule.only_targets:
-                    assembled.append(rule)
+                assembled.extend(online_rules)
         else:
             local_path = (root / target).resolve()
             if not local_path.exists():
