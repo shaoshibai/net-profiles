@@ -8,6 +8,9 @@
 !modules/egern/apns-guard.yaml
 !modules/mihomo/security-override.yaml
 !modules/mihomo/apns-guard.yaml
+!tests/upstream_stubs.yaml
+!tests/routing_cases.yaml
+!tests/mihomo_smoke_config.yaml
 
 # 忽略本地导出目录、备份与系统文件
 exported/
@@ -17,3 +20,5 @@ private/
 *subscription*
 *.bak
 .DS_Store
+__pycache__/
+*.pyc

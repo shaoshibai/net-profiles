@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+"""离线 5 级分流匹配引擎：严格模拟 no-resolve 延迟 DNS 解析语义与跨客户端覆写汇编。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import ipaddress
+from pathlib import Path
+import re
+import sys
+from typing import Any
+import yaml
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from build_modules import (  # noqa: E402
+    APNS_RULES_FILE,
+    ROOT,
+    SOURCE_FILE,
+    TOWER_INI_FILE,
+    _TIER0_HEADER_RE,
+    _TIER_HEADER_RE,
+    _TIER_TAG_RE,
+    compile_pipeline,
+)
+from ir import (  # noqa: E402
+    RuleIR,
+    RuleType,
+    SourceLoc,
+    extract_directives,
+    normalize_domain,
+    parse_list_file,
+    parse_rule_line,
+)
+
+DEFAULT_STUBS_FILE = ROOT / "tests" / "upstream_stubs.yaml"
+
+
+@dataclass(frozen=True)
+class ProbeRequest:
+    """单次模拟探测请求。"""
+
+    host: str | None = None
+    dst_ip: str | None = None
+    dst_port: int = 443
+    protocol: str = "tcp"
+    process_name: str | None = None
+
+
+@dataclass
+class MockEnv:
+    """离线确定性模拟环境（DNS / GeoIP / ASN / GeoSite）。"""
+
+    dns: dict[str, list[str] | str] = field(default_factory=dict)
+    geoip: dict[str, str] = field(default_factory=dict)
+    asn: dict[str, int] = field(default_factory=dict)
+    geosite: dict[str, list[str]] = field(default_factory=dict)
+
+    def resolve_dns(self, host: str) -> list[str]:
+        norm = normalize_domain(host)
+        val = self.dns.get(norm)
+        if val is None:
+            # 支持通配 DNS stub（例如 *.example.com）
+            for k, v in self.dns.items():
+                kl = k.lower()
+                if kl.startswith("*.") and (norm == kl[2:] or norm.endswith("." + kl[2:])):
+                    val = v
+                    break
+        if val is None:
+            return []
+        if isinstance(val, str):
+            return [val]
+        return list(val)
+
+    def lookup_geoip(self, ip_str: str) -> str | None:
+        if ip_str in self.geoip:
+            return self.geoip[ip_str].upper()
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return None
+        for key, cc in self.geoip.items():
+            if "/" not in key:
+                continue
+            try:
+                net = ipaddress.ip_network(key, strict=False)
+                if ip_obj.version == net.version and ip_obj in net:
+                    return cc.upper()
+            except ValueError:
+                continue
+        return None
+
+    def lookup_asn(self, ip_str: str) -> int | None:
+        if ip_str in self.asn:
+            return int(self.asn[ip_str])
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return None
+        for key, asn_val in self.asn.items():
+            if "/" not in key:
+                continue
+            try:
+                net = ipaddress.ip_network(key, strict=False)
+                if ip_obj.version == net.version and ip_obj in net:
+                    return int(asn_val)
+            except ValueError:
+                continue
+        return None
+
+    def matches_geosite(self, tag: str, host: str | None) -> bool:
+        if not host:
+            return False
+        norm = normalize_domain(host)
+        entries = self.geosite.get(tag.lower(), [])
+        for entry in entries:
+            e = normalize_domain(entry)
+            if not e:
+                continue
+            if norm == e or norm.endswith("." + e):
+                return True
+        return False
+
+
+@dataclass(frozen=True)
+class TraceEvent:
+    """分流匹配轨迹事件。"""
+
+    event_type: str  # "DNS_RESOLVE" | "SKIP_NO_RESOLVE" | "MATCH"
+    rule: RuleIR
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class MatchResult:
+    """分流模拟结果（含命中的策略、规则源码定位、是否触发 DNS 解析及肇事规则）。"""
+
+    policy: str
+    matched_rule: RuleIR | None
+    tier: int
+    dns_resolved: bool
+    resolved_ips: tuple[str, ...]
+    dns_trigger_rule: RuleIR | None
+    trace: tuple[TraceEvent, ...]
+
+
+def _match_port(port_spec: str, dst_port: int) -> bool:
+    for token in port_spec.split("/"):
+        t = token.strip()
+        if "-" in t:
+            s, e = t.split("-", 1)
+            if int(s) <= dst_port <= int(e):
+                return True
+        elif t.isdigit() and int(t) == dst_port:
+            return True
+    return False
+
+
+def _match_wildcard(pattern: str, host: str) -> bool:
+    escaped = re.escape(pattern)
+    regex = "^" + escaped.replace(r"\*", ".*").replace(r"\?", ".") + "$"
+    return re.match(regex, host) is not None
+
+
+class RoutingSimulator:
+    """按首条命中（First-Match）原则执行严格 no-resolve 语义的离线分流模拟器。"""
+
+    def __init__(self, rules: list[RuleIR], env: MockEnv) -> None:
+        self.rules = rules
+        self.env = env
+
+    def match(self, req: ProbeRequest) -> MatchResult:
+        norm_host = normalize_domain(req.host) if req.host else None
+        current_ips: list[str] = [req.dst_ip] if req.dst_ip else []
+        dns_resolved = False
+        dns_trigger_rule: RuleIR | None = None
+        trace: list[TraceEvent] = []
+
+        def ensure_ips(rule: RuleIR, top_rule: RuleIR) -> list[str]:
+            nonlocal current_ips, dns_resolved, dns_trigger_rule
+            if current_ips:
+                # 已有 IP（纯 IP 连接或前序规则已触发解析并缓存），直接复用
+                return current_ips
+            if "no-resolve" in rule.options:
+                trace.append(
+                    TraceEvent(
+                        event_type="SKIP_NO_RESOLVE",
+                        rule=top_rule,
+                        detail=f"skip {rule.rule_type.value},{rule.value} (no-resolve)",
+                    )
+                )
+                return []
+            if not norm_host:
+                return []
+            resolved = self.env.resolve_dns(norm_host)
+            dns_resolved = True
+            if dns_trigger_rule is None:
+                dns_trigger_rule = top_rule
+            trace.append(
+                TraceEvent(
+                    event_type="DNS_RESOLVE",
+                    rule=top_rule,
+                    detail=f"resolved {norm_host} -> {resolved}",
+                )
+            )
+            current_ips = resolved
+            return current_ips
+
+        def eval_rule(rule: RuleIR, top_rule: RuleIR) -> bool:
+            rt = rule.rule_type
+            val = rule.value
+
+            if rt == RuleType.FINAL:
+                return True
+            if rt == RuleType.AND:
+                return all(eval_rule(c, top_rule) for c in rule.children)
+            if rt == RuleType.OR:
+                return any(eval_rule(c, top_rule) for c in rule.children)
+            if rt == RuleType.NOT:
+                return len(rule.children) == 1 and not eval_rule(
+                    rule.children[0], top_rule
+                )
+
+            if rt == RuleType.DOMAIN:
+                return norm_host is not None and norm_host == val
+            if rt == RuleType.DOMAIN_SUFFIX:
+                return norm_host is not None and (
+                    norm_host == val or norm_host.endswith("." + val)
+                )
+            if rt == RuleType.DOMAIN_KEYWORD:
+                return norm_host is not None and val in norm_host
+            if rt == RuleType.DOMAIN_WILDCARD:
+                return norm_host is not None and _match_wildcard(val, norm_host)
+            if rt == RuleType.DOMAIN_REGEX:
+                return norm_host is not None and re.search(val, norm_host) is not None
+            if rt == RuleType.GEOSITE:
+                return self.env.matches_geosite(val, norm_host)
+            if rt == RuleType.DEST_PORT:
+                return _match_port(val, req.dst_port)
+            if rt == RuleType.PROTOCOL:
+                return req.protocol.upper() == val.upper()
+            if rt == RuleType.PROCESS_NAME:
+                return req.process_name is not None and req.process_name == val
+
+            if rt in (RuleType.IP_CIDR, RuleType.IP_CIDR6):
+                ips = ensure_ips(rule, top_rule)
+                if not ips:
+                    return False
+                net = ipaddress.ip_network(val, strict=False)
+                for ip_str in ips:
+                    try:
+                        ip_obj = ipaddress.ip_address(ip_str)
+                    except ValueError:
+                        continue
+                    if ip_obj.version == net.version and ip_obj in net:
+                        return True
+                return False
+
+            if rt == RuleType.GEOIP:
+                ips = ensure_ips(rule, top_rule)
+                for ip_str in ips:
+                    cc = self.env.lookup_geoip(ip_str)
+                    if cc is not None and cc == val.upper():
+                        return True
+                return False
+
+            if rt == RuleType.IP_ASN:
+                ips = ensure_ips(rule, top_rule)
+                target_asn = int(val)
+                for ip_str in ips:
+                    asn_val = self.env.lookup_asn(ip_str)
+                    if asn_val is not None and asn_val == target_asn:
+                        return True
+                return False
+
+            return False
+
+        for rule in self.rules:
+            if eval_rule(rule, rule):
+                trace.append(
+                    TraceEvent(
+                        event_type="MATCH",
+                        rule=rule,
+                        detail=f"policy={rule.policy}",
+                    )
+                )
+                return MatchResult(
+                    policy=rule.policy or "DIRECT",
+                    matched_rule=rule,
+                    tier=rule.loc.tier,
+                    dns_resolved=dns_resolved,
+                    resolved_ips=tuple(current_ips),
+                    dns_trigger_rule=dns_trigger_rule,
+                    trace=tuple(trace),
+                )
+
+        return MatchResult(
+            policy="DIRECT",
+            matched_rule=None,
+            tier=99,
+            dns_resolved=dns_resolved,
+            resolved_ips=tuple(current_ips),
+            dns_trigger_rule=dns_trigger_rule,
+            trace=tuple(trace),
+        )
+
+
+def _load_upstream_stubs(stubs_path: Path) -> dict[str, list[tuple[str, int]]]:
+    """读取 tests/upstream_stubs.yaml 并保留每个 URL 样本的行号映射。"""
+    text = stubs_path.read_text(encoding="utf-8")
+    data = yaml.safe_load(text) or {}
+    raw_sources: dict[str, list[str]] = data.get("sources", {})
+    raw_lines = text.splitlines()
+
+    # 为每条样本定位大致源码行号，便于排错诊断
+    result: dict[str, list[tuple[str, int]]] = {}
+    url_line_map: dict[str, int] = {}
+    for lineno, line in enumerate(raw_lines, 1):
+        for url in raw_sources:
+            if url in line and url not in url_line_map:
+                url_line_map[url] = lineno
+
+    for url, entries in raw_sources.items():
+        base_line = url_line_map.get(url, 1)
+        result[url] = [(str(entry), base_line + idx + 1) for idx, entry in enumerate(entries or [])]
+    return result
+
+
+def assemble_rules_from_tower_ini(
+    ini_path: Path | str = TOWER_INI_FILE,
+    *,
+    mode: str = "stub",
+    client: str | None = None,
+    stubs_path: Path | str = DEFAULT_STUBS_FILE,
+    root: Path = ROOT,
+) -> list[RuleIR]:
+    """从 subconverter/tower-main.ini 按真实 5 级结构与 ruleset 顺序汇编可执行规则流。
+
+    - mode="stub"：外部远程规则集从 tests/upstream_stubs.yaml 加载离线确定性样本；
+    - client 指定具体运行端（如 surge / egern / shadowrocket / stash / mihomo / mihomo_desktop）时，
+      会自动前置该端经方言门禁编译出的模块规则（apns-guard / QUIC 拦截 / 桌面进程直连），
+      真实复现各端运行时规则叠加顺序。
+    """
+    ini_file = Path(ini_path)
+    stubs_file = Path(stubs_path)
+    if mode != "stub":
+        raise ValueError(f"当前仅支持离线确定性 mode='stub'，收到 mode='{mode}'")
+
+    stubs = _load_upstream_stubs(stubs_file)
+    rel_ini = (
+        str(ini_file.relative_to(root)) if ini_file.is_relative_to(root) else str(ini_file)
+    )
+    rel_stubs = (
+        str(stubs_file.relative_to(root))
+        if stubs_file.is_relative_to(root)
+        else str(stubs_file)
+    )
+
+    assembled: list[RuleIR] = []
+
+    # 1. 若指定客户端，按各端真实加载顺序前置模块/覆写规则
+    if client is not None:
+        compiled = compile_pipeline(
+            source_file=SOURCE_FILE,
+            apns_file=APNS_RULES_FILE,
+            tower_ini_file=ini_file,
+            root=root,
+        )
+        if client not in compiled["lowered"]:
+            raise KeyError(f"不支持的模拟客户端: '{client}'")
+        client_lowered = compiled["lowered"][client]
+        # 顺序与 desktop-override.js / 移动端模块挂载一致：APNs 守卫 → QUIC 拦截 → 桌面进程直连
+        for group_key in ("apns", "quic", "process"):
+            for lowered_rule in client_lowered.get(group_key, []):
+                assembled.append(lowered_rule.source)
+
+    # 2. 按 subconverter/tower-main.ini 真实自上而下顺序展开规则
+    current_tier = 0
+    pending_only: frozenset[str] = frozenset()
+    pending_ignore: frozenset[str] = frozenset()
+
+    for lineno, raw in enumerate(ini_file.read_text(encoding="utf-8").splitlines(), 1):
+        stripped = raw.strip()
+        if not stripped:
+            pending_only = frozenset()
+            pending_ignore = frozenset()
+            continue
+
+        if stripped.startswith(";") or stripped.startswith("#"):
+            tag_m = _TIER_TAG_RE.search(stripped)
+            if tag_m:
+                current_tier = int(tag_m.group(1))
+            elif _TIER0_HEADER_RE.search(stripped):
+                current_tier = 0
+            else:
+                hdr_m = _TIER_HEADER_RE.search(stripped)
+                if hdr_m:
+                    current_tier = int(hdr_m.group(1))
+            c_only, c_ignore = extract_directives(stripped[1:])
+            if c_only or c_ignore:
+                pending_only = pending_only | c_only
+                pending_ignore = pending_ignore | c_ignore
+            continue
+
+        if not stripped.startswith("ruleset="):
+            pending_only = frozenset()
+            pending_ignore = frozenset()
+            continue
+
+        rest = stripped[len("ruleset=") :]
+        policy, target = rest.split(",", 1)
+        policy = policy.strip()
+        target = target.strip()
+
+        if target.startswith("[]"):
+            loc = SourceLoc(
+                file=rel_ini, line=lineno, module="tower-main", tier=current_tier
+            )
+            rule = parse_rule_line(
+                target[2:],
+                loc=loc,
+                has_policy=False,
+                default_policy=policy,
+                inherited_only=pending_only,
+                inherited_ignore=pending_ignore,
+            )
+            if not rule.only_targets or client is None or client in rule.only_targets:
+                assembled.append(rule)
+        elif target.startswith("http://") or target.startswith("https://"):
+            if target not in stubs:
+                raise KeyError(
+                    f"离线 Stub 缺失外部规则源（{rel_ini}:{lineno}）：{target}\n"
+                    f"请在 {rel_stubs} 的 sources 中补充该 URL 的离线代表样本。"
+                )
+            for sample_line, sample_lineno in stubs[target]:
+                loc = SourceLoc(
+                    file=f"{rel_stubs} ({target.rsplit('/', 1)[-1]})",
+                    line=sample_lineno,
+                    module="upstream-stub",
+                    tier=current_tier,
+                )
+                rule = parse_rule_line(
+                    sample_line,
+                    loc=loc,
+                    has_policy=False,
+                    default_policy=policy,
+                )
+                if not rule.only_targets or client is None or client in rule.only_targets:
+                    assembled.append(rule)
+        else:
+            local_path = (root / target).resolve()
+            if not local_path.exists():
+                raise FileNotFoundError(
+                    f"tower-main.ini:{lineno} 引用的本地规则文件不存在: {target}"
+                )
+            local_rules, local_diags = parse_list_file(
+                local_path,
+                root=root,
+                module="local-ruleset",
+                tier=current_tier,
+                has_policy=False,
+                default_policy=policy,
+            )
+            if local_diags:
+                raise ValueError(f"解析本地规则集失败 {target}: {local_diags[0].message}")
+            for rule in local_rules:
+                if not rule.only_targets or client is None or client in rule.only_targets:
+                    assembled.append(rule)
+
+        pending_only = frozenset()
+        pending_ignore = frozenset()
+
+    return assembled

@@ -1,12 +1,42 @@
 #!/usr/bin/env python3
-"""从 source/security-source.yaml 与 rules/apns.list 自动生成 11 份跨端底座/APNs 守卫模块并同步 tower-main.ini。"""
+"""从 source/security-source.yaml 与 rules/apns.list 经「解析 → IR → 校验 → 方言门禁 → 多端渲染」生成 11 份模块并同步 tower-main.ini。"""
 
+from __future__ import annotations
+
+import argparse
 import json
+import os
 from pathlib import Path
 import re
+import sys
+from typing import Any
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from dialects import (  # noqa: E402
+    LoweredRule,
+    lower_rules_for_client,
+    render_classical,
+    render_egern_yaml,
+    render_subconverter_ruleset,
+)
+from ir import (  # noqa: E402
+    Diagnostic,
+    RuleIR,
+    RuleType,
+    SourceLoc,
+    domain_pattern_to_ir,
+    extract_directives,
+    parse_list_file,
+    parse_rule_line,
+    parse_yaml_string_list_items,
+)
+from validator import validate_rules, validate_security_invariants  # noqa: E402
+
+ROOT = SCRIPT_DIR.parent
 SOURCE_FILE = ROOT / "source" / "security-source.yaml"
 APNS_RULES_FILE = ROOT / "rules" / "apns.list"
 TOWER_INI_FILE = ROOT / "subconverter" / "tower-main.ini"
@@ -20,9 +50,9 @@ APNS_END_MARKER = "; >>> AUTO-SYNC:APNS:END <<<"
 TOWER_START_MARKER = "; >>> AUTO-SYNC:BANK-AND-CARRIER:START <<<"
 TOWER_END_MARKER = "; >>> AUTO-SYNC:BANK-AND-CARRIER:END <<<"
 
-CLASH_QUIC_BLOCK_RULE = (
-    "AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOSITE,cn)))),REJECT"
-)
+_TIER0_HEADER_RE = re.compile(r"^;\s*=+\s*前置基础")
+_TIER_HEADER_RE = re.compile(r"^;\s*=+\s*第\s*(\d+)\s*级")
+_TIER_TAG_RE = re.compile(r"@tier:(\d+)")
 
 DESKTOP_JS_TEMPLATE = """__JS_BANNER__
 // 适用于 Clash Verge Rev / Mihomo Party (Clash Party) 全局扩展脚本（Global Extend Script）
@@ -77,9 +107,9 @@ function main(config) {
 """
 
 
-def dedup(items):
-    seen = set()
-    result = []
+def dedup(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
     for item in items:
         if item not in seen:
             seen.add(item)
@@ -96,123 +126,370 @@ def to_clash_policy_key(domain: str) -> str:
     return f"+.{domain[2:]}" if domain.startswith("*.") else domain
 
 
-def to_tower_ruleset_line(domain: str, policy: str = "🎯 全球直连") -> str:
-    """将源码域名转为塔台 / Subconverter 规则行；拦截不支持的中间通配符。"""
-    if domain.startswith("*.") and "*" not in domain[2:]:
-        return f"ruleset={policy},[]DOMAIN-SUFFIX,{domain[2:]}"
-    if "*" not in domain:
-        return f"ruleset={policy},[]DOMAIN,{domain}"
-    raise ValueError(
-        f"同步至 tower-main.ini 的域名包含不支持的通配符格式: {domain}"
-    )
-
-
-def yaml_list(items, indent=2, quote=True):
+def yaml_list(items: list[str], indent: int = 2, quote: bool = True) -> str:
     pad = " " * indent
     if quote:
         return "\n".join(f'{pad}- "{item}"' for item in items)
     return "\n".join(f"{pad}- {item}" for item in items)
 
 
-def format_doh_for_sr(urls, no_h3: bool):
+def format_doh_for_sr(urls: list[str], no_h3: bool) -> list[str]:
     if not no_h3:
         return urls
     return [f"{u}#no-h3" if u.startswith("https://") else u for u in urls]
 
 
-def load_apns_rules() -> list[dict]:
-    """解析单一纯 APNs 规则源 rules/apns.list，并执行防坑格式校验。"""
-    if not APNS_RULES_FILE.exists():
-        raise FileNotFoundError(f"未找到单一 APNs 规则源: {APNS_RULES_FILE}")
+def _make_apns_5223_rule(apns_policy: str) -> RuleIR:
+    """构造 17.0.0.0/8 + 5223 纯 IP 补漏统一 IR（仅限原生客户端守卫模块，不含 subconverter）。"""
+    loc = SourceLoc(file="rules/apns.list", line=3, module="apns-guard", tier=1)
+    return parse_rule_line(
+        f"AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DEST-PORT,5223)),{apns_policy}",
+        loc=loc,
+        has_policy=True,
+        inherited_only=frozenset(
+            {"surge", "egern", "shadowrocket", "stash", "mihomo", "mihomo_desktop"}
+        ),
+    )
 
-    parsed = []
-    for lineno, raw in enumerate(
-        APNS_RULES_FILE.read_text(encoding="utf-8").splitlines(), 1
-    ):
-        line = raw.strip()
-        if not line or line.startswith("#"):
+
+def _make_quic_block_rule() -> RuleIR:
+    """构造非 CN UDP/443 QUIC 拦截统一 IR（仅限 Stash / Mihomo 底座）。"""
+    loc = SourceLoc(
+        file="source/security-source.yaml", line=7, module="security-base", tier=1
+    )
+    return parse_rule_line(
+        "AND,((PROTOCOL,UDP),(DEST-PORT,443),(NOT,((GEOSITE,cn)))),REJECT",
+        loc=loc,
+        has_policy=True,
+        inherited_only=frozenset({"stash", "mihomo", "mihomo_desktop"}),
+    )
+
+
+def load_synced_direct_ir(
+    source_path: Path = SOURCE_FILE,
+    *,
+    root: Path = ROOT,
+) -> list[RuleIR]:
+    """从 source/security-source.yaml 解析需同步至 tower-main.ini 的直连域名 IR（去重保序）。"""
+    rel_file = str(source_path.relative_to(root))
+    raw_items: list[tuple[str, int, frozenset[str], frozenset[str]]] = []
+    for key in ("bank_gov_domains", "carrier_auth_domains", "cn_extra_direct_domains"):
+        raw_items.extend(parse_yaml_string_list_items(source_path, (key,), root=root))
+
+    seen: set[str] = set()
+    rules: list[RuleIR] = []
+    for pattern, lineno, only_targets, lint_ignore in raw_items:
+        if pattern in seen:
             continue
-        if "443" in line:
-            raise ValueError(
-                f"{APNS_RULES_FILE.relative_to(ROOT)}:{lineno} 严禁纳入 443 端口: {line}"
+        seen.add(pattern)
+        loc = SourceLoc(file=rel_file, line=lineno, module="security-source", tier=2)
+        rules.append(
+            domain_pattern_to_ir(
+                pattern,
+                policy="🎯 全球直连",
+                loc=loc,
+                only_targets=only_targets,
+                lint_ignore=lint_ignore,
             )
-        parts = [p.strip() for p in line.split(",")]
-        rtype = parts[0]
-        if rtype in ("DOMAIN", "DOMAIN-SUFFIX"):
-            if len(parts) != 2:
-                raise ValueError(
-                    f"{APNS_RULES_FILE.relative_to(ROOT)}:{lineno} 必须是不含策略名的纯规则: {line}"
+        )
+    return rules
+
+
+def load_desktop_process_ir(
+    source_path: Path = SOURCE_FILE,
+    *,
+    root: Path = ROOT,
+) -> list[RuleIR]:
+    """从 source/security-source.yaml 解析桌面端进程直连规则 IR。"""
+    rel_file = str(source_path.relative_to(root))
+    raw_items = parse_yaml_string_list_items(
+        source_path, ("desktop_tun_bypass", "direct_processes"), root=root
+    )
+    seen: set[str] = set()
+    rules: list[RuleIR] = []
+    for proc, lineno, only_targets, lint_ignore in raw_items:
+        if proc in seen:
+            continue
+        seen.add(proc)
+        loc = SourceLoc(file=rel_file, line=lineno, module="desktop-bypass", tier=1)
+        rules.append(
+            RuleIR(
+                rule_type=RuleType.PROCESS_NAME,
+                value=proc,
+                policy="DIRECT",
+                options=(),
+                children=(),
+                loc=loc,
+                only_targets=only_targets or frozenset({"mihomo_desktop"}),
+                lint_ignore=lint_ignore,
+            )
+        )
+    return rules
+
+
+def parse_tower_ini_inline_ir(
+    ini_path: Path = TOWER_INI_FILE,
+    *,
+    apns_rules: list[RuleIR],
+    synced_direct_rules: list[RuleIR],
+    root: Path = ROOT,
+) -> tuple[list[RuleIR], list[Diagnostic]]:
+    """解析 tower-main.ini 全部内联规则（用最新编译结果替换两处自动同步区块用于全流校验）。"""
+    rel_file = str(ini_path.relative_to(root))
+    diags: list[Diagnostic] = []
+
+    if not ini_path.exists():
+        diags.append(
+            Diagnostic(
+                level="ERROR",
+                code="E004_BAD_VALUE",
+                message=f"未找到塔台模板文件: {rel_file}",
+                loc=SourceLoc(file=rel_file, line=1, module="tower-main", tier=0),
+            )
+        )
+        return [], diags
+
+    text = ini_path.read_text(encoding="utf-8")
+    for marker in (
+        APNS_START_MARKER,
+        APNS_END_MARKER,
+        TOWER_START_MARKER,
+        TOWER_END_MARKER,
+    ):
+        if marker not in text:
+            diags.append(
+                Diagnostic(
+                    level="ERROR",
+                    code="E007_INVARIANT",
+                    message=f"{rel_file} 缺少自动化同步锚点: {marker}",
+                    loc=SourceLoc(file=rel_file, line=1, module="tower-main", tier=0),
                 )
-            parsed.append(
-                {"type": rtype, "value": parts[1], "no_resolve": False, "raw": line}
             )
-        elif rtype in ("IP-CIDR", "IP-CIDR6"):
-            if len(parts) != 3 or parts[2].lower() != "no-resolve":
-                raise ValueError(
-                    f"{APNS_RULES_FILE.relative_to(ROOT)}:{lineno} IP 规则必须不含策略名且带 no-resolve: {line}"
+
+    rules: list[RuleIR] = []
+    current_tier = 0
+    in_sync_block: str | None = None
+    pending_only: frozenset[str] = frozenset()
+    pending_ignore: frozenset[str] = frozenset()
+
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        stripped = raw.strip()
+        if not stripped:
+            pending_only = frozenset()
+            pending_ignore = frozenset()
+            continue
+
+        if stripped == APNS_START_MARKER:
+            in_sync_block = "apns"
+            rules.extend(apns_rules)
+            pending_only = frozenset()
+            pending_ignore = frozenset()
+            continue
+        if stripped == APNS_END_MARKER:
+            in_sync_block = None
+            continue
+        if stripped == TOWER_START_MARKER:
+            in_sync_block = "bank"
+            rules.extend(synced_direct_rules)
+            pending_only = frozenset()
+            pending_ignore = frozenset()
+            continue
+        if stripped == TOWER_END_MARKER:
+            in_sync_block = None
+            continue
+        if in_sync_block is not None:
+            continue
+
+        if stripped.startswith(";") or stripped.startswith("#"):
+            tag_m = _TIER_TAG_RE.search(stripped)
+            if tag_m:
+                current_tier = int(tag_m.group(1))
+            elif _TIER0_HEADER_RE.search(stripped):
+                current_tier = 0
+            else:
+                hdr_m = _TIER_HEADER_RE.search(stripped)
+                if hdr_m:
+                    current_tier = int(hdr_m.group(1))
+            c_only, c_ignore = extract_directives(stripped[1:])
+            if c_only or c_ignore:
+                pending_only = pending_only | c_only
+                pending_ignore = pending_ignore | c_ignore
+            continue
+
+        if not stripped.startswith("ruleset="):
+            pending_only = frozenset()
+            pending_ignore = frozenset()
+            continue
+
+        rest = stripped[len("ruleset=") :]
+        if "," not in rest:
+            diags.append(
+                Diagnostic(
+                    level="ERROR",
+                    code="E004_BAD_VALUE",
+                    message=f"非法 ruleset 行: {stripped}",
+                    loc=SourceLoc(file=rel_file, line=lineno, module="tower-main", tier=current_tier),
                 )
-            parsed.append(
-                {"type": rtype, "value": parts[1], "no_resolve": True, "raw": line}
             )
-        else:
-            raise ValueError(
-                f"{APNS_RULES_FILE.relative_to(ROOT)}:{lineno} 不支持的纯规则类型 {rtype}: {line}"
+            pending_only = frozenset()
+            pending_ignore = frozenset()
+            continue
+
+        policy, target = rest.split(",", 1)
+        policy = policy.strip()
+        target = target.strip()
+        if not target.startswith("[]"):
+            # 远程规则集由 router_sim.py 在 stub 模式下模拟，不作为内联规则静态校验
+            pending_only = frozenset()
+            pending_ignore = frozenset()
+            continue
+
+        loc = SourceLoc(
+            file=rel_file, line=lineno, module="tower-main", tier=current_tier
+        )
+        try:
+            rule = parse_rule_line(
+                target[2:],
+                loc=loc,
+                has_policy=False,
+                default_policy=policy,
+                inherited_only=pending_only,
+                inherited_ignore=pending_ignore,
             )
+            rules.append(rule)
+        except ValueError as exc:
+            diags.append(
+                Diagnostic(
+                    level="ERROR",
+                    code="E004_BAD_VALUE",
+                    message=str(exc),
+                    loc=loc,
+                )
+            )
+        pending_only = frozenset()
+        pending_ignore = frozenset()
 
-    if not parsed:
-        raise ValueError(f"{APNS_RULES_FILE.relative_to(ROOT)} 为空")
-    return parsed
+    return rules, diags
 
 
-def format_apns_rule_classical(rule: dict, policy: str) -> str:
-    """将纯 APNs 规则转为 Surge / Shadowrocket / Stash / Mihomo 完整策略规则行。"""
-    if rule["no_resolve"]:
-        return f"{rule['type']},{rule['value']},{policy},no-resolve"
-    return f"{rule['type']},{rule['value']},{policy}"
+def compile_pipeline(
+    *,
+    source_file: Path = SOURCE_FILE,
+    apns_file: Path = APNS_RULES_FILE,
+    tower_ini_file: Path = TOWER_INI_FILE,
+    root: Path = ROOT,
+) -> dict[str, Any]:
+    """执行完整编译流水线：解析 → IR → 语义校验 → 跨客户端方言门禁与降级转译。"""
+    with source_file.open("r", encoding="utf-8") as fh:
+        cfg = yaml.safe_load(fh)
 
-
-def validate_invariants(cfg: dict, apns_rules: list[dict]) -> None:
-    """编译期红线自检，阻止宽泛 *.apple.com 本地解析或排除 17.0.0.0/8 / push.apple.com 回归。"""
     opts = cfg.get("options", {})
-    if opts.get("use_local_host_item_for_proxy", False):
-        raise ValueError("红线违规：use_local_host_item_for_proxy 必须为 false")
+    apns_policy = opts.get("apns_policy_name", "🔔 APNs")
 
-    for field in ("apple_local_dns_domains", "cn_cdn_direct_domains"):
-        for d in cfg.get(field, []):
-            if d.lower() in ("*.apple.com", "apple.com"):
-                raise ValueError(f"红线违规：{field} 严禁包含宽泛域名 {d}")
+    all_diags: list[Diagnostic] = []
 
-    forbidden_bypass = {"17.0.0.0/8", "*.push.apple.com", "push.apple.com"}
-    for field in (
-        "lan_cidrs",
-        "lan_domains",
-        "captive_domains",
-        "carrier_auth_domains",
-        "bank_gov_domains",
-        "system_probe_and_time_domains",
-        "domestic_stun_domains",
-        "shadowrocket_tun_excluded_routes",
+    # 1. 解析单一纯规则源 rules/apns.list
+    if not apns_file.exists():
+        all_diags.append(
+            Diagnostic(
+                level="ERROR",
+                code="E007_INVARIANT",
+                message=f"未找到单一 APNs 规则源: {apns_file}",
+                loc=SourceLoc(file=str(apns_file), line=1, module="apns", tier=1),
+            )
+        )
+        apns_pure_ir: list[RuleIR] = []
+    else:
+        apns_pure_ir, parse_diags = parse_list_file(
+            apns_file,
+            root=root,
+            module="apns",
+            tier=1,
+            has_policy=False,
+            default_policy=apns_policy,
+            reject_inline_policy=True,
+        )
+        all_diags.extend(parse_diags)
+
+    # 2. 构造派生规则与 security-source.yaml 同步规则 IR
+    apns_5223_ir = _make_apns_5223_rule(apns_policy)
+    quic_block_ir = _make_quic_block_rule()
+    synced_direct_ir = load_synced_direct_ir(source_file, root=root)
+    desktop_process_ir = load_desktop_process_ir(source_file, root=root)
+
+    # 3. 解析 tower-main.ini 生效内联规则流
+    tower_inline_ir, tower_parse_diags = parse_tower_ini_inline_ir(
+        tower_ini_file,
+        apns_rules=apns_pure_ir,
+        synced_direct_rules=synced_direct_ir,
+        root=root,
+    )
+    all_diags.extend(tower_parse_diags)
+
+    # 4. IR 语义校验 + 安全红线校验
+    all_diags.extend(validate_security_invariants(cfg, apns_pure_ir))
+    all_diags.extend(validate_rules(tower_inline_ir))
+
+    # 客户端覆写/守卫模块规则集合（APNs + 5223 补漏 + QUIC 拦截 + 桌面进程直连）
+    client_overlay_ir = apns_pure_ir + [apns_5223_ir, quic_block_ir] + desktop_process_ir
+    # 单独验证客户端守卫侧派生规则（跳过与 tower 重复汇报的 apns_pure_ir 单条告警，仅增量检查）
+    overlay_diags = validate_rules(client_overlay_ir)
+    seen_diag_keys = {(d.level, d.code, d.loc, d.message) for d in all_diags}
+    for d in overlay_diags:
+        key = (d.level, d.code, d.loc, d.message)
+        if key not in seen_diag_keys:
+            seen_diag_keys.add(key)
+            all_diags.append(d)
+
+    # 5. 跨客户端方言门禁与降级转译
+    lowered_by_client: dict[str, dict[str, list[LoweredRule]]] = {}
+
+    # 5a. Subconverter 基线门禁（tower-main.ini 全部内联规则 + APNs 纯规则 + 同步直连规则）
+    sub_apns, sub_apns_d = lower_rules_for_client(apns_pure_ir, "subconverter")
+    sub_direct, sub_direct_d = lower_rules_for_client(synced_direct_ir, "subconverter")
+    _, sub_tower_d = lower_rules_for_client(tower_inline_ir, "subconverter")
+    for d in sub_apns_d + sub_direct_d + sub_tower_d:
+        key = (d.level, d.code, d.loc, d.message)
+        if key not in seen_diag_keys:
+            seen_diag_keys.add(key)
+            all_diags.append(d)
+    lowered_by_client["subconverter"] = {
+        "apns": sub_apns,
+        "synced_direct": sub_direct,
+    }
+
+    # 5b. 各运行端方言门禁与转译（Surge / Egern / Shadowrocket / Stash / Mihomo / Mihomo Desktop）
+    for client_name in (
+        "surge",
+        "egern",
+        "shadowrocket",
+        "stash",
+        "mihomo",
+        "mihomo_desktop",
     ):
-        for item in cfg.get(field, []):
-            if item.lower() in forbidden_bypass or "push.apple.com" in item.lower():
-                raise ValueError(f"红线违规：{field} 严禁排除 {item}")
+        l_apns, d1 = lower_rules_for_client(apns_pure_ir + [apns_5223_ir], client_name)
+        l_quic, d2 = lower_rules_for_client([quic_block_ir], client_name)
+        l_proc, d3 = lower_rules_for_client(desktop_process_ir, client_name)
+        for d in d1 + d2 + d3:
+            key = (d.level, d.code, d.loc, d.message)
+            if key not in seen_diag_keys:
+                seen_diag_keys.add(key)
+                all_diags.append(d)
+        lowered_by_client[client_name] = {
+            "apns": l_apns,
+            "quic": l_quic,
+            "process": l_proc,
+        }
 
-    for cidr in cfg.get("desktop_tun_bypass", {}).get("route_exclude_cidrs", []):
-        if cidr == "17.0.0.0/8":
-            raise ValueError("红线违规：desktop_tun_bypass.route_exclude_cidrs 严禁排除 17.0.0.0/8")
-
-    values = {r["value"] for r in apns_rules}
-    for required in (
-        "push.apple.com",
-        "push-apple.com.akadns.net",
-        "17.57.144.0/22",
-        "17.188.128.0/18",
-        "17.188.20.0/23",
-        "17.249.0.0/16",
-        "17.252.0.0/16",
-    ):
-        if required not in values:
-            raise ValueError(f"rules/apns.list 缺少必需 APNs 条目: {required}")
+    return {
+        "cfg": cfg,
+        "apns_pure_ir": apns_pure_ir,
+        "synced_direct_ir": synced_direct_ir,
+        "desktop_process_ir": desktop_process_ir,
+        "tower_inline_ir": tower_inline_ir,
+        "lowered": lowered_by_client,
+        "diagnostics": all_diags,
+    }
 
 
 def build_mihomo_dns_dict(cfg: dict) -> dict:
@@ -246,7 +523,7 @@ def build_mihomo_dns_dict(cfg: dict) -> dict:
         ]
     )
 
-    policy = {}
+    policy: dict[str, Any] = {}
     # 首位锁死 APNs 走海外加密 DNS，防止被下方 apple-cn 误截走
     for d in apns_proxy_domains:
         policy[to_clash_policy_key(d)] = list(dns["proxy_doh"])
@@ -310,9 +587,9 @@ def build_egern(cfg: dict) -> str:
         ]
     )
 
-    forward_blocks = []
+    forward_blocks: list[str] = []
 
-    def add_forward(domains, upstream):
+    def add_forward(domains: list[str], upstream: str) -> None:
         for d in domains:
             rule_type = "domain_wildcard" if "*" in d else "domain"
             forward_blocks.append(
@@ -365,50 +642,15 @@ def build_egern(cfg: dict) -> str:
     )
 
 
-def build_egern_apns_guard(cfg: dict, apns_rules: list[dict]) -> str:
+def build_egern_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
     opts = cfg.get("options", {})
     default_policy = opts.get("apns_policy_name", "🔔 APNs")
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
 
-    rule_blocks = []
-    for r in apns_rules:
-        if r["type"] == "DOMAIN-SUFFIX":
-            rule_blocks.append(
-                "  - domain_suffix:\n"
-                f'      match: "{r["value"]}"\n'
-                '      policy: "{{{APNS_POLICY}}}"'
-            )
-        elif r["type"] == "DOMAIN":
-            rule_blocks.append(
-                "  - domain:\n"
-                f'      match: "{r["value"]}"\n'
-                '      policy: "{{{APNS_POLICY}}}"'
-            )
-        elif r["type"] == "IP-CIDR":
-            rule_blocks.append(
-                "  - ip_cidr:\n"
-                f'      match: "{r["value"]}"\n'
-                "      no_resolve: true\n"
-                '      policy: "{{{APNS_POLICY}}}"'
-            )
-        elif r["type"] == "IP-CIDR6":
-            rule_blocks.append(
-                "  - ip_cidr6:\n"
-                f'      match: "{r["value"]}"\n'
-                "      no_resolve: true\n"
-                '      policy: "{{{APNS_POLICY}}}"'
-            )
-
-    rule_blocks.append(
-        "  - and:\n"
-        "      match:\n"
-        "        - ip_cidr:\n"
-        '            match: "17.0.0.0/8"\n'
-        "            no_resolve: true\n"
-        "        - dest_port:\n"
-        '            match: "5223"\n'
-        '      policy: "{{{APNS_POLICY}}}"'
-    )
+    rule_blocks = [
+        render_egern_yaml(r, policy_override="{{{APNS_POLICY}}}", indent=2)
+        for r in lowered_apns
+    ]
 
     return (
         f"{APNS_BANNER}\n"
@@ -430,7 +672,7 @@ def build_egern_apns_guard(cfg: dict, apns_rules: list[dict]) -> str:
     )
 
 
-def build_mihomo(cfg: dict) -> str:
+def build_mihomo(cfg: dict, lowered_quic: list[LoweredRule]) -> str:
     opts = cfg.get("options", {})
     ipv6_flag = bool_str(opts.get("ipv6", True))
     dns_dict = build_mihomo_dns_dict(cfg)
@@ -440,6 +682,8 @@ def build_mihomo(cfg: dict) -> str:
             policy_lines.append(f'    "{k}":\n{yaml_list(v, indent=6, quote=False)}')
         else:
             policy_lines.append(f'    "{k}": {v}')
+
+    quic_rules = [render_classical(r) for r in lowered_quic]
 
     return (
         f"{BANNER}\n"
@@ -471,15 +715,14 @@ def build_mihomo(cfg: dict) -> str:
         f"{yaml_list(dns_dict['fake-ip-filter'], indent=4, quote=True)}\n\n"
         "# 适用于支持 +rules 前置合并语法的 Mihomo 覆写加载器；Clash Verge Rev 桌面端统一使用 desktop-override.js\n"
         "+rules:\n"
-        f'  - "{CLASH_QUIC_BLOCK_RULE}"\n'
+        f"{yaml_list(quic_rules, indent=2, quote=True)}\n"
     )
 
 
-def build_mihomo_apns_guard(cfg: dict, apns_rules: list[dict]) -> str:
+def build_mihomo_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
     opts = cfg.get("options", {})
     policy = opts.get("apns_policy_name", "🔔 APNs")
-    rules = [format_apns_rule_classical(r, policy) for r in apns_rules]
-    rules.append(f"AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),{policy}")
+    rules = [render_classical(r) for r in lowered_apns]
 
     return (
         f"{APNS_BANNER}\n"
@@ -490,7 +733,12 @@ def build_mihomo_apns_guard(cfg: dict, apns_rules: list[dict]) -> str:
     )
 
 
-def build_mihomo_desktop_js(cfg: dict, apns_rules: list[dict]) -> str:
+def build_mihomo_desktop_js(
+    cfg: dict,
+    lowered_apns: list[LoweredRule],
+    lowered_quic: list[LoweredRule],
+    lowered_proc: list[LoweredRule],
+) -> str:
     opts = cfg.get("options", {})
     ipv6_flag = bool_str(opts.get("ipv6", True))
     apns_policy = opts.get("apns_policy_name", "🔔 APNs")
@@ -498,14 +746,12 @@ def build_mihomo_desktop_js(cfg: dict, apns_rules: list[dict]) -> str:
     desktop = cfg.get("desktop_tun_bypass", {})
     strict_route = bool_str(desktop.get("strict_route", True))
     exclude_cidrs = dedup(desktop.get("route_exclude_cidrs", cfg["lan_cidrs"]))
-    proc_rules = [
-        f"PROCESS-NAME,{p},DIRECT" for p in dedup(desktop.get("direct_processes", []))
+
+    apns_templates = [
+        render_classical(r, policy_override="__POLICY__") for r in lowered_apns
     ]
-    apns_templates = [format_apns_rule_classical(r, "__POLICY__") for r in apns_rules]
-    apns_templates.append(
-        "AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),__POLICY__"
-    )
-    quic_rules = [CLASH_QUIC_BLOCK_RULE]
+    quic_rules = [render_classical(r) for r in lowered_quic]
+    proc_rules = [render_classical(r) for r in lowered_proc]
 
     dns_json = json.dumps(dns_dict, ensure_ascii=False, indent=2).replace("\n", "\n  ")
     cidrs_json = json.dumps(exclude_cidrs, ensure_ascii=False, indent=2).replace(
@@ -534,7 +780,7 @@ def build_mihomo_desktop_js(cfg: dict, apns_rules: list[dict]) -> str:
     )
 
 
-def build_stash(cfg: dict) -> str:
+def build_stash(cfg: dict, lowered_quic: list[LoweredRule]) -> str:
     dns = cfg["dns"]
     opts = cfg.get("options", {})
     ipv6_flag = bool_str(opts.get("ipv6", True))
@@ -567,6 +813,8 @@ def build_stash(cfg: dict) -> str:
             f'    "{to_clash_policy_key(d)}":\n{yaml_list(dns["cn_doh"], indent=6, quote=False)}'
         )
 
+    quic_rules = [render_classical(r) for r in lowered_quic]
+
     return (
         f"{BANNER}\n"
         "name: 安全 DNS 与防白屏底座（弱网优化版）\n"
@@ -590,17 +838,16 @@ def build_stash(cfg: dict) -> str:
         "  fake-ip-filter:\n"
         f"{yaml_list(real_ip, indent=4, quote=True)}\n\n"
         "rules:\n"
-        f'  - "{CLASH_QUIC_BLOCK_RULE}"\n'
+        f"{yaml_list(quic_rules, indent=2, quote=True)}\n"
     )
 
 
-def build_stash_apns_guard(cfg: dict, apns_rules: list[dict]) -> str:
+def build_stash_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
     opts = cfg.get("options", {})
     policy = opts.get("apns_policy_name", "🔔 APNs")
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
 
-    rules = [format_apns_rule_classical(r, policy) for r in apns_rules]
-    rules.append(f"AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),{policy}")
+    rules = [render_classical(r) for r in lowered_apns]
 
     return (
         f"{APNS_BANNER}\n"
@@ -694,16 +941,14 @@ def build_surge(cfg: dict) -> str:
     return output
 
 
-def build_surge_apns_guard(cfg: dict, apns_rules: list[dict]) -> str:
+def build_surge_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
     opts = cfg.get("options", {})
     default_policy = opts.get("apns_policy_name", "🔔 APNs")
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
 
-    placeholder = "{{{APNS_POLICY}}}"
-    rules = [format_apns_rule_classical(r, placeholder) for r in apns_rules]
-    rules.append(
-        f"AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DEST-PORT,5223)),{placeholder}"
-    )
+    rules = [
+        render_classical(r, policy_override="{{{APNS_POLICY}}}") for r in lowered_apns
+    ]
 
     return (
         f"{APNS_BANNER}\n"
@@ -792,13 +1037,12 @@ def build_shadowrocket(cfg: dict) -> str:
     )
 
 
-def build_shadowrocket_apns_guard(cfg: dict, apns_rules: list[dict]) -> str:
+def build_shadowrocket_apns_guard(cfg: dict, lowered_apns: list[LoweredRule]) -> str:
     opts = cfg.get("options", {})
     policy = opts.get("apns_policy_name", "🔔 APNs")
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
 
-    rules = [format_apns_rule_classical(r, policy) for r in apns_rules]
-    rules.append(f"AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DEST-PORT,5223)),{policy}")
+    rules = [render_classical(r) for r in lowered_apns]
 
     return (
         f"{APNS_BANNER}\n"
@@ -814,7 +1058,9 @@ def build_shadowrocket_apns_guard(cfg: dict, apns_rules: list[dict]) -> str:
     )
 
 
-def replace_sync_block(content: str, start_marker: str, end_marker: str, block: str) -> str:
+def replace_sync_block(
+    content: str, start_marker: str, end_marker: str, block: str
+) -> str:
     pattern = re.compile(
         rf"({re.escape(start_marker)}\r?\n)(.*?)(\r?\n{re.escape(end_marker)})",
         re.DOTALL,
@@ -827,55 +1073,131 @@ def replace_sync_block(content: str, start_marker: str, end_marker: str, block: 
     return pattern.sub(lambda m: f"{m.group(1)}{block}{m.group(3)}", content, count=1)
 
 
-def sync_tower_ini(cfg: dict, apns_rules: list[dict]) -> None:
-    if not TOWER_INI_FILE.exists():
-        raise FileNotFoundError(f"未找到塔台模板文件: {TOWER_INI_FILE}")
+def sync_tower_ini(
+    lowered_apns: list[LoweredRule],
+    lowered_direct: list[LoweredRule],
+    *,
+    ini_path: Path = TOWER_INI_FILE,
+) -> None:
+    if not ini_path.exists():
+        raise FileNotFoundError(f"未找到塔台模板文件: {ini_path}")
 
-    content = TOWER_INI_FILE.read_text(encoding="utf-8")
-    apns_policy = cfg.get("options", {}).get("apns_policy_name", "🔔 APNs")
-    apns_block = "\n".join(
-        f"ruleset={apns_policy},[]{r['raw']}" for r in apns_rules
-    )
+    content = ini_path.read_text(encoding="utf-8")
+    apns_block = "\n".join(render_subconverter_ruleset(r) for r in lowered_apns)
     updated = replace_sync_block(content, APNS_START_MARKER, APNS_END_MARKER, apns_block)
 
-    domains = dedup(
-        cfg["bank_gov_domains"]
-        + cfg["carrier_auth_domains"]
-        + cfg.get("cn_extra_direct_domains", [])
-    )
-    bank_block = "\n".join(to_tower_ruleset_line(d) for d in domains)
+    bank_block = "\n".join(render_subconverter_ruleset(r) for r in lowered_direct)
     updated = replace_sync_block(
         updated, TOWER_START_MARKER, TOWER_END_MARKER, bank_block
     )
 
-    TOWER_INI_FILE.write_text(updated, encoding="utf-8", newline="\n")
+    ini_path.write_text(updated, encoding="utf-8", newline="\n")
     print(
-        f"Synced:    {TOWER_INI_FILE.relative_to(ROOT)} "
-        f"(APNs={len(apns_rules)} rules, Bank/Carrier/Direct={len(domains)} rules)"
+        f"Synced:    {ini_path.relative_to(ROOT)} "
+        f"(APNs={len(lowered_apns)} rules, Bank/Carrier/Direct={len(lowered_direct)} rules)"
     )
 
 
-def main():
-    with SOURCE_FILE.open("r", encoding="utf-8") as f:
-        cfg = yaml.safe_load(f)
+def format_diagnostic(diag: Diagnostic, *, github_actions: bool) -> str:
+    related = (
+        f" (related: {diag.related_loc.file}:{diag.related_loc.line})"
+        if diag.related_loc is not None
+        else ""
+    )
+    if github_actions:
+        gh_level = "error" if diag.level == "ERROR" else "warning"
+        msg = f"{diag.message}{related}".replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        return f"::{gh_level} file={diag.loc.file},line={diag.loc.line},title={diag.code}::{msg}"
+    return (
+        f"[{diag.level}] {diag.code} {diag.loc.file}:{diag.loc.line} "
+        f"(tier={diag.loc.tier}) - {diag.message}{related}"
+    )
 
-    apns_rules = load_apns_rules()
-    validate_invariants(cfg, apns_rules)
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="分流规则编译器：解析 → IR → 语义校验 → 跨客户端方言门禁 → 多端渲染"
+    )
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help="仅执行解析、语义校验与全端方言门禁，不覆写任何产物文件",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="将 WARN 同样视为非零退出码（默认仅 ERROR 返回退出码 1）",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    gh_actions = os.environ.get("GITHUB_ACTIONS") == "true"
+
+    result = compile_pipeline()
+    diags: list[Diagnostic] = result["diagnostics"]
+
+    errors = [d for d in diags if d.level == "ERROR"]
+    warnings = [d for d in diags if d.level == "WARN"]
+
+    for d in diags:
+        stream = sys.stderr if d.level == "ERROR" else sys.stdout
+        print(format_diagnostic(d, github_actions=gh_actions), file=stream)
+
+    failed = bool(errors) or (args.strict and bool(warnings))
+    if failed:
+        print(
+            f"Validation FAILED: {len(errors)} error(s), {len(warnings)} warning(s).",
+            file=sys.stderr,
+        )
+        return 1
+
+    if args.check_only:
+        total_rules = len(result["tower_inline_ir"]) + len(result["desktop_process_ir"]) + 2
+        print(
+            f"Check PASSED: {total_rules} IR rules validated across "
+            f"{len(result['lowered'])} targets "
+            f"({len(errors)} errors, {len(warnings)} warnings)."
+        )
+        return 0
+
+    cfg = result["cfg"]
+    lowered = result["lowered"]
 
     outputs = {
         # 6 份升级后的基础安全底座
         ROOT / "modules" / "egern" / "security-base.yaml": build_egern(cfg),
-        ROOT / "modules" / "mihomo" / "security-override.yaml": build_mihomo(cfg),
-        ROOT / "modules" / "mihomo" / "desktop-override.js": build_mihomo_desktop_js(cfg, apns_rules),
-        ROOT / "modules" / "stash" / "security-base.stoverride": build_stash(cfg),
+        ROOT / "modules" / "mihomo" / "security-override.yaml": build_mihomo(
+            cfg, lowered["mihomo"]["quic"]
+        ),
+        ROOT / "modules" / "mihomo" / "desktop-override.js": build_mihomo_desktop_js(
+            cfg,
+            lowered["mihomo_desktop"]["apns"],
+            lowered["mihomo_desktop"]["quic"],
+            lowered["mihomo_desktop"]["process"],
+        ),
+        ROOT / "modules" / "stash" / "security-base.stoverride": build_stash(
+            cfg, lowered["stash"]["quic"]
+        ),
         ROOT / "modules" / "surge" / "security-base.sgmodule": build_surge(cfg),
         ROOT / "modules" / "shadowrocket" / "security-base.module": build_shadowrocket(cfg),
         # 5 份独立解耦 APNs 守卫模块
-        ROOT / "modules" / "egern" / "apns-guard.yaml": build_egern_apns_guard(cfg, apns_rules),
-        ROOT / "modules" / "mihomo" / "apns-guard.yaml": build_mihomo_apns_guard(cfg, apns_rules),
-        ROOT / "modules" / "stash" / "apns-guard.stoverride": build_stash_apns_guard(cfg, apns_rules),
-        ROOT / "modules" / "surge" / "apns-guard.sgmodule": build_surge_apns_guard(cfg, apns_rules),
-        ROOT / "modules" / "shadowrocket" / "apns-guard.module": build_shadowrocket_apns_guard(cfg, apns_rules),
+        ROOT / "modules" / "egern" / "apns-guard.yaml": build_egern_apns_guard(
+            cfg, lowered["egern"]["apns"]
+        ),
+        ROOT / "modules" / "mihomo" / "apns-guard.yaml": build_mihomo_apns_guard(
+            cfg, lowered["mihomo"]["apns"]
+        ),
+        ROOT / "modules" / "stash" / "apns-guard.stoverride": build_stash_apns_guard(
+            cfg, lowered["stash"]["apns"]
+        ),
+        ROOT / "modules" / "surge" / "apns-guard.sgmodule": build_surge_apns_guard(
+            cfg, lowered["surge"]["apns"]
+        ),
+        ROOT / "modules" / "shadowrocket" / "apns-guard.module": build_shadowrocket_apns_guard(
+            cfg, lowered["shadowrocket"]["apns"]
+        ),
     }
 
     for path, content in outputs.items():
@@ -883,8 +1205,12 @@ def main():
         path.write_text(content, encoding="utf-8", newline="\n")
         print(f"Generated: {path.relative_to(ROOT)}")
 
-    sync_tower_ini(cfg, apns_rules)
+    sync_tower_ini(
+        lowered["subconverter"]["apns"],
+        lowered["subconverter"]["synced_direct"],
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

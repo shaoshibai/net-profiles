@@ -1,0 +1,59 @@
+# 极简 Mihomo 真内核语法冒烟配置（供 CI 执行 mihomo -d . -t -f tests/mihomo_smoke_config.yaml 校验）
+# 直接引用仓库单一纯规则源 rules/apns.list，并校验 Mihomo 方言规则（DST-PORT / PROCESS-NAME / AND / MATCH）与主模板策略组名一致。
+
+mixed-port: 7890
+allow-lan: false
+mode: rule
+ipv6: true
+log-level: warning
+
+proxies:
+  - name: "dummy-apns-node"
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+    udp: true
+
+proxy-groups:
+  - name: "🔔 APNs"
+    type: fallback
+    proxies:
+      - "dummy-apns-node"
+    url: "http://www.gstatic.com/generate_204"
+    interval: 600
+    timeout: 5000
+
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "dummy-apns-node"
+      - DIRECT
+
+  - name: "🎯 全球直连"
+    type: select
+    proxies:
+      - DIRECT
+      - "🚀 节点选择"
+
+  - name: "🐟 漏网之鱼"
+    type: select
+    proxies:
+      - "🚀 节点选择"
+      - "🎯 全球直连"
+
+rule-providers:
+  apns-pure:
+    type: file
+    behavior: classical
+    format: text
+    path: ./rules/apns.list
+
+rules:
+  - "RULE-SET,apns-pure,🔔 APNs"
+  - "AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),🔔 APNs"
+  - "DOMAIN-SUFFIX,ccb.com,🎯 全球直连"
+  - "DOMAIN-SUFFIX,cmpassport.com,🎯 全球直连"
+  - "DOMAIN-SUFFIX,openai.com,🚀 节点选择"
+  - "IP-CIDR,192.168.0.0/16,🎯 全球直连,no-resolve"
+  - "PROCESS-NAME,obs64.exe,DIRECT"
+  - "MATCH,🐟 漏网之鱼"

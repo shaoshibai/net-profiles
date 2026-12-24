@@ -7,7 +7,18 @@ on:
     paths:
       - "source/security-source.yaml"
       - "rules/apns.list"
-      - "scripts/build_modules.py"
+      - "scripts/*.py"
+      - "subconverter/tower-main.ini"
+      - "tests/**"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "source/security-source.yaml"
+      - "rules/apns.list"
+      - "scripts/*.py"
+      - "subconverter/tower-main.ini"
+      - "tests/**"
   workflow_dispatch:
 
 permissions:
@@ -28,6 +39,12 @@ jobs:
       - name: Install dependencies
         run: pip install pyyaml
 
+      - name: Static rule compiler & dialect gate (strict)
+        run: python3 scripts/build_modules.py --check-only --strict
+
+      - name: Declarative 5-tier routing regression tests (offline stub)
+        run: python3 scripts/test_routing.py --cases tests/routing_cases.yaml --mode stub
+
       - name: Generate modules and sync tower-main.ini
         run: python3 scripts/build_modules.py
 
@@ -44,6 +61,9 @@ jobs:
               'modules/mihomo/apns-guard.yaml',
               'modules/stash/security-base.stoverride',
               'modules/stash/apns-guard.stoverride',
+              'tests/upstream_stubs.yaml',
+              'tests/routing_cases.yaml',
+              'tests/mihomo_smoke_config.yaml',
           ]:
               with open(f, 'r', encoding='utf-8') as fh:
                   yaml.safe_load(fh)
@@ -96,6 +116,7 @@ jobs:
           '
 
       - name: Commit and push generated files
+        if: github.event_name != 'pull_request'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -106,3 +127,79 @@ jobs:
             git commit -m "chore(sync): auto-update 11 modules and tower-main.ini [skip ci]"
             git push
           fi
+
+  mihomo-smoke:
+    name: Mihomo Core Kernel Syntax Smoke Test
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: pip install pyyaml
+
+      - name: Build latest Mihomo modules
+        run: python3 scripts/build_modules.py
+
+      - name: Download Mihomo Linux amd64 binary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ASSET_URL=$(curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" \
+            https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
+            | python3 -c '
+          import json, re, sys
+          data = json.load(sys.stdin)
+          for a in data.get("assets", []):
+              name = a.get("name", "")
+              if re.match(r"^mihomo-linux-amd64-compatible-v[0-9.]+\.gz$", name):
+                  print(a["browser_download_url"])
+                  break
+          ')
+          test -n "${ASSET_URL}"
+          curl -fsSL "${ASSET_URL}" -o /tmp/mihomo.gz
+          gunzip -f /tmp/mihomo.gz
+          chmod +x /tmp/mihomo
+          /tmp/mihomo -v
+
+      - name: Run mihomo -t on smoke config & merged generated overrides
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mihomo-home
+          cp -r rules /tmp/mihomo-home/rules
+          # 1. 校验仓库内极简冒烟配置（直接加载 rules/apns.list）
+          /tmp/mihomo -d /tmp/mihomo-home -t -f tests/mihomo_smoke_config.yaml
+
+          # 2. 合并编译生成的 security-override.yaml 与 apns-guard.yaml 后执行真内核语法校验
+          python3 -c '
+          import yaml
+          from pathlib import Path
+
+          base = yaml.safe_load(Path("tests/mihomo_smoke_config.yaml").read_text(encoding="utf-8"))
+          sec = yaml.safe_load(Path("modules/mihomo/security-override.yaml").read_text(encoding="utf-8"))
+          apns = yaml.safe_load(Path("modules/mihomo/apns-guard.yaml").read_text(encoding="utf-8"))
+
+          merged = dict(base)
+          for k, v in sec.items():
+              if k != "+rules":
+                  merged[k] = v
+          merged["rules"] = (
+              list(apns.get("+rules", []))
+              + list(sec.get("+rules", []))
+              + list(base.get("rules", []))
+          )
+          Path("/tmp/mihomo-merged-smoke.yaml").write_text(
+              yaml.safe_dump(merged, allow_unicode=True, sort_keys=False),
+              encoding="utf-8",
+          )
+          '
+          /tmp/mihomo -d /tmp/mihomo-home -t -f /tmp/mihomo-merged-smoke.yaml

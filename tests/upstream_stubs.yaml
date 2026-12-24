@@ -1,0 +1,108 @@
+# 离线确定性外部规则集 Stub（覆盖 subconverter/tower-main.ini 全部 20 个远程 ruleset= URL）
+# 用途：供 scripts/router_sim.py --mode stub 与 CI 秒级离线回归测试使用，不触发网络请求。
+
+sources:
+  # ==================== 第 2 级：国内专属 CDN 直连 ====================
+  "https://ruleset.skk.moe/Clash/non_ip/apple_cn.txt":
+    - "DOMAIN-SUFFIX,ls.apple.com"
+    - "DOMAIN-SUFFIX,appstore.com"
+    - "DOMAIN-SUFFIX,mzstatic.com"
+    - "DOMAIN,updates.cdn-apple.com"
+
+  "https://ruleset.skk.moe/Clash/non_ip/microsoft_cdn.txt":
+    - "DOMAIN-SUFFIX,windowsupdate.com"
+    - "DOMAIN-SUFFIX,download.windowsupdate.com"
+
+  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/steam@cn.list":
+    - "DOMAIN-SUFFIX,st.dl.eccdnx.com"
+    - "DOMAIN-SUFFIX,dl.steam.clngaa.com"
+    - "DOMAIN-SUFFIX,dl.steam.ksyna.com"
+    - "DOMAIN-SUFFIX,steamcontent.com"
+
+  # ==================== 第 3 级：AI / 流媒体 / 专项服务 / 海外 CDN ====================
+  "https://ruleset.skk.moe/Clash/non_ip/apple_intelligence.txt":
+    - "DOMAIN,apple-relay.apple.com"
+    - "DOMAIN,apple-relay.cloudflare.com"
+    - "DOMAIN,guzzoni.apple.com"
+
+  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/youtube.list":
+    - "DOMAIN-SUFFIX,youtube.com"
+    - "DOMAIN-SUFFIX,youtu.be"
+    - "DOMAIN-SUFFIX,googlevideo.com"
+    - "DOMAIN-SUFFIX,ytimg.com"
+
+  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/tiktok.list":
+    - "DOMAIN-SUFFIX,tiktok.com"
+    - "DOMAIN-SUFFIX,tiktokv.com"
+    - "DOMAIN-SUFFIX,tiktokcdn.com"
+
+  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/netflix.list":
+    - "DOMAIN-SUFFIX,netflix.com"
+    - "DOMAIN-SUFFIX,nflxvideo.net"
+    - "DOMAIN-SUFFIX,nflximg.net"
+
+  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/disney.list":
+    - "DOMAIN-SUFFIX,disneyplus.com"
+    - "DOMAIN-SUFFIX,bamgrid.com"
+    - "DOMAIN-SUFFIX,hulu.com"
+    - "DOMAIN-SUFFIX,hulustream.com"
+
+  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/spotify.list":
+    - "DOMAIN-SUFFIX,spotify.com"
+    - "DOMAIN-SUFFIX,scdn.co"
+    - "DOMAIN-SUFFIX,spoti.fi"
+
+  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/onedrive.list":
+    - "DOMAIN-SUFFIX,onedrive.live.com"
+    - "DOMAIN-SUFFIX,onedrive.com"
+    - "DOMAIN-SUFFIX,sharepoint.com"
+
+  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/steam.list":
+    - "DOMAIN-SUFFIX,steampowered.com"
+    - "DOMAIN-SUFFIX,steamcommunity.com"
+    - "DOMAIN-SUFFIX,steamstatic.com"
+
+  "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/apple.list":
+    - "DOMAIN-SUFFIX,apple.com"
+    - "DOMAIN-SUFFIX,icloud.com"
+    - "DOMAIN-SUFFIX,cdn-apple.com"
+
+  "https://ruleset.skk.moe/Clash/non_ip/microsoft.txt":
+    - "DOMAIN-SUFFIX,microsoft.com"
+    - "DOMAIN-SUFFIX,live.com"
+    - "DOMAIN-SUFFIX,bing.com"
+
+  "https://ruleset.skk.moe/Clash/non_ip/telegram.txt":
+    - "DOMAIN-SUFFIX,t.me"
+    - "DOMAIN-SUFFIX,telegram.org"
+    - "DOMAIN-SUFFIX,tdesktop.com"
+
+  "https://ruleset.skk.moe/Clash/non_ip/cdn.txt":
+    - "DOMAIN-SUFFIX,cloudflareinsights.com"
+    - "DOMAIN-SUFFIX,cdnjs.cloudflare.com"
+
+  "https://ruleset.skk.moe/Clash/non_ip/global.txt":
+    - "DOMAIN-SUFFIX,nytimes.com"
+    - "DOMAIN-SUFFIX,bbc.co.uk"
+    - "DOMAIN-SUFFIX,stackoverflow.com"
+
+  # ==================== 第 5 级：国内常规直连与专项 IP ====================
+  "https://ruleset.skk.moe/Clash/non_ip/domestic.txt":
+    - "DOMAIN-SUFFIX,qq.com"
+    - "DOMAIN-SUFFIX,baidu.com"
+    - "DOMAIN-SUFFIX,taobao.com"
+    - "DOMAIN-SUFFIX,jd.com"
+    - "DOMAIN-SUFFIX,iqiyi.com"
+
+  "https://ruleset.skk.moe/Clash/non_ip/direct.txt":
+    - "DOMAIN-SUFFIX,163.com"
+    - "DOMAIN-SUFFIX,mi.com"
+
+  "https://ruleset.skk.moe/Clash/ip/apple_services.txt":
+    - "IP-CIDR,17.0.0.0/8,no-resolve"
+
+  "https://ruleset.skk.moe/Clash/ip/telegram.txt":
+    - "IP-CIDR,91.108.4.0/22,no-resolve"
+    - "IP-CIDR,91.108.8.0/22,no-resolve"
+    - "IP-CIDR,91.108.56.0/22,no-resolve"
+    - "IP-CIDR,149.154.160.0/20,no-resolve"

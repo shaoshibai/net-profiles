@@ -1,0 +1,458 @@
+# 5 级分流声明式黄金回归测试用例
+# 真实策略组与层级均严格对应 subconverter/tower-main.ini：
+#   Tier 0: 前置基础（本地域名 / DNS 上游 IP / 规则源域名自举）
+#   Tier 1: 第 1 级（置顶）APNs 独立接管（🔔 APNs）+ 客户端前置守卫（5223 补漏 / 非 CN QUIC / 桌面进程）
+#   Tier 2: 第 2 级 国内银行 / 政务 / 12306 / 运营商一键登录 / 国内高敏直连 / 苹果微软 Steam 国内 CDN（🎯 全球直连）
+#   Tier 3: 第 3 级 海外核心 App 业务规则（AI / 金融 / 核心账号 / 流媒体 / Steam / 苹果 / 微软 / 电报 / 节点选择）
+#   Tier 4: 第 4 级 拦截预留位（暂不启用）
+#   Tier 5: 第 5 级 国内常规直连 / 私有 IP / 非 APNs 苹果与电报 IP / GEOIP,CN / FINAL（🐟 漏网之鱼）
+
+default_clients:
+  - surge
+  - egern
+  - shadowrocket
+  - stash
+  - mihomo
+  - mihomo_desktop
+
+mock_env:
+  dns:
+    # 若任一海外或高敏域名被错误触发本地 DNS 解析，将解析到下列 mock IP 以便暴露 DNS 泄漏
+    "courier.push.apple.com": ["17.57.144.88"]
+    "init.push.apple.com": ["17.188.128.88"]
+    "1-courier.push-apple.com.akadns.net": ["17.57.144.99"]
+    "ebank.icbc.com.cn": ["202.108.22.5"]
+    "wap.cmpassport.com": ["120.197.235.10"]
+    "www.gov.cn": ["202.106.185.77"]
+    "api.openai.com": ["104.18.7.192"]
+    "www.google.com": ["142.250.190.46"]
+    "copilot-proxy.githubusercontent.com": ["140.82.112.22"]
+    "www.paypal.com": ["151.101.1.21"]
+    "unlisted-domestic-bank.example": ["114.114.114.114"]
+    "unknown-overseas-app.example": ["93.184.216.34"]
+    "live-push.example.com": ["198.51.100.25"]
+  geoip:
+    "114.114.114.114": "CN"
+    "202.108.22.5": "CN"
+    "120.197.235.10": "CN"
+    "202.106.185.77": "CN"
+    "93.184.216.34": "US"
+    "104.18.7.192": "US"
+    "142.250.190.46": "US"
+    "198.51.100.25": "US"
+  asn:
+    "114.114.114.114": 4134
+    "93.184.216.34": 15133
+  geosite:
+    cn:
+      - "bilibili.com"
+      - "qq.com"
+      - "baidu.com"
+      - "icbc.com.cn"
+      - "deepseek.com"
+
+cases:
+  # ==================== Tier 0: 基础自举与 DNS 上游 ====================
+  - name: "tier0_bootstrap_raw_github"
+    probe:
+      host: "raw.githubusercontent.com"
+      dst_port: 443
+    expect:
+      policy: "🚀 节点选择"
+      max_tier: 0
+      dns_resolved: false
+
+  - name: "tier0_doh_upstream_proxy_ip"
+    probe:
+      dst_ip: "1.1.1.1"
+      dst_port: 443
+    expect:
+      policy: "🚀 节点选择"
+      max_tier: 0
+      dns_resolved: false
+
+  - name: "tier0_doh_upstream_cn_ip"
+    probe:
+      dst_ip: "223.5.5.5"
+      dst_port: 443
+    expect:
+      policy: "🎯 全球直连"
+      max_tier: 0
+      dns_resolved: false
+
+  # ==================== Tier 1: APNs 独立链路与 5223 纯 IP 补漏 ====================
+  - name: "tier1_apns_courier_domain_5223"
+    probe:
+      host: "courier.push.apple.com"
+      dst_port: 5223
+      protocol: "tcp"
+    expect:
+      policy: "🔔 APNs"
+      max_tier: 1
+      dns_resolved: false
+
+  - name: "tier1_apns_init_domain_443_fallback"
+    probe:
+      host: "init.push.apple.com"
+      dst_port: 443
+      protocol: "tcp"
+    expect:
+      policy: "🔔 APNs"
+      max_tier: 1
+      dns_resolved: false
+
+  - name: "tier1_apns_akadns_domain_5223"
+    probe:
+      host: "1-courier.push-apple.com.akadns.net"
+      dst_port: 5223
+      protocol: "tcp"
+    expect:
+      policy: "🔔 APNs"
+      max_tier: 1
+      dns_resolved: false
+
+  - name: "tier1_apns_dedicated_pure_ip_5223_no_resolve"
+    probe:
+      dst_ip: "17.57.144.10"
+      dst_port: 5223
+      protocol: "tcp"
+    expect:
+      policy: "🔔 APNs"
+      max_tier: 1
+      dns_resolved: false
+
+  - name: "tier1_apns_dedicated_pure_ip_17_188_5223"
+    probe:
+      dst_ip: "17.188.128.10"
+      dst_port: 5223
+      protocol: "tcp"
+    expect:
+      policy: "🔔 APNs"
+      max_tier: 1
+      dns_resolved: false
+
+  - name: "tier1_apns_unlisted_apple_ip_5223_guard_and"
+    probe:
+      dst_ip: "17.253.144.10"
+      dst_port: 5223
+      protocol: "tcp"
+    expect:
+      policy: "🔔 APNs"
+      max_tier: 1
+      dns_resolved: false
+      matched_type: "AND"
+
+  - name: "tier5_non_apns_apple_ip_443_not_hijacked"
+    probe:
+      dst_ip: "17.253.144.10"
+      dst_port: 443
+      protocol: "tcp"
+    expect:
+      policy: "🍎 苹果服务"
+      tier: 5
+      dns_resolved: false
+
+  # ==================== Tier 2: 银行 / 政务 / 运营商一键登录 / 国内 CDN 直连隔离 ====================
+  - name: "tier2_cn_bank_icbc_direct_no_dns"
+    probe:
+      host: "ebank.icbc.com.cn"
+      dst_port: 443
+    expect:
+      policy: "🎯 全球直连"
+      max_tier: 2
+      dns_resolved: false
+
+  - name: "tier2_cn_bank_unionpay_direct_no_dns"
+    probe:
+      host: "open.95516.com"
+      dst_port: 443
+    expect:
+      policy: "🎯 全球直连"
+      max_tier: 2
+      dns_resolved: false
+
+  - name: "tier2_cn_gov_direct_no_dns"
+    probe:
+      host: "www.gov.cn"
+      dst_port: 443
+    expect:
+      policy: "🎯 全球直连"
+      max_tier: 2
+      dns_resolved: false
+
+  - name: "tier2_carrier_oneclick_cmcc_direct"
+    probe:
+      host: "wap.cmpassport.com"
+      dst_port: 443
+    expect:
+      policy: "🎯 全球直连"
+      max_tier: 2
+      dns_resolved: false
+
+  - name: "tier2_carrier_oneclick_ctcc_direct"
+    probe:
+      host: "open.id6.me"
+      dst_port: 443
+    expect:
+      policy: "🎯 全球直连"
+      max_tier: 2
+      dns_resolved: false
+
+  - name: "tier2_cn_ai_deepseek_direct"
+    probe:
+      host: "api.deepseek.com"
+      dst_port: 443
+    expect:
+      policy: "🎯 全球直连"
+      max_tier: 2
+      dns_resolved: false
+
+  - name: "tier2_steam_cn_cdn_direct"
+    probe:
+      host: "st.dl.eccdnx.com"
+      dst_port: 443
+    expect:
+      policy: "🎯 全球直连"
+      max_tier: 2
+      dns_resolved: false
+
+  # ==================== Tier 3: 海外核心 App 与零 DNS 泄漏断言 ====================
+  - name: "tier3_ai_openai_no_dns_leak"
+    probe:
+      host: "api.openai.com"
+      dst_port: 443
+    expect:
+      policy: "🤖 AI 服务"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_ai_apple_intelligence_before_apple_list"
+    probe:
+      host: "apple-relay.apple.com"
+      dst_port: 443
+    expect:
+      policy: "🤖 AI 服务"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_ai_copilot_proxy_not_shadowed_by_bootstrap"
+    probe:
+      host: "copilot-proxy.githubusercontent.com"
+      dst_port: 443
+    expect:
+      policy: "🤖 AI 服务"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_overseas_finance_paypal"
+    probe:
+      host: "www.paypal.com"
+      dst_port: 443
+    expect:
+      policy: "💳 金融支付"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_core_account_gmail_imap"
+    probe:
+      host: "imap.gmail.com"
+      dst_port: 993
+    expect:
+      policy: "🔒 核心账号"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_domestic_media_bilibili"
+    probe:
+      host: "www.bilibili.com"
+      dst_port: 443
+    expect:
+      policy: "📺 国内媒体"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_streaming_youtube"
+    probe:
+      host: "rr1---sn.googlevideo.com"
+      dst_port: 443
+    expect:
+      policy: "📹 YouTube"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_streaming_netflix"
+    probe:
+      host: "www.netflix.com"
+      dst_port: 443
+    expect:
+      policy: "🎥 奈飞视频"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_streaming_disney_and_hulu"
+    probe:
+      host: "www.hulu.com"
+      dst_port: 443
+    expect:
+      policy: "🐭 迪士尼+"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_streaming_spotify"
+    probe:
+      host: "open.spotify.com"
+      dst_port: 443
+    expect:
+      policy: "🎧 Spotify"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_streaming_tiktok"
+    probe:
+      host: "api.tiktokv.com"
+      dst_port: 443
+    expect:
+      policy: "🎵 TikTok"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_steam_store"
+    probe:
+      host: "store.steampowered.com"
+      dst_port: 443
+    expect:
+      policy: "🎮 Steam"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_apple_non_apns_domain"
+    probe:
+      host: "www.apple.com"
+      dst_port: 443
+    expect:
+      policy: "🍎 苹果服务"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_overseas_google_no_dns_leak"
+    probe:
+      host: "www.google.com"
+      dst_port: 443
+    expect:
+      policy: "🚀 节点选择"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_github_avatars_still_proxied"
+    probe:
+      host: "avatars.githubusercontent.com"
+      dst_port: 443
+    expect:
+      policy: "🚀 节点选择"
+      tier: 3
+      dns_resolved: false
+
+  # ==================== Tier 5: 国内常规 / 私有 IP / GeoIP CN / FINAL 兜底 ====================
+  - name: "tier5_listed_domestic_domain_no_dns"
+    probe:
+      host: "v.qq.com"
+      dst_port: 443
+    expect:
+      policy: "🎯 全球直连"
+      tier: 5
+      dns_resolved: false
+
+  - name: "tier5_private_lan_ip_no_resolve"
+    probe:
+      dst_ip: "192.168.1.1"
+      dst_port: 80
+    expect:
+      policy: "🎯 全球直连"
+      tier: 5
+      dns_resolved: false
+
+  - name: "tier5_telegram_pure_ip"
+    probe:
+      dst_ip: "149.154.167.50"
+      dst_port: 443
+    expect:
+      policy: "📲 电报消息"
+      tier: 5
+      dns_resolved: false
+
+  - name: "tier5_unlisted_domestic_domain_geoip_cn_resolves_dns"
+    probe:
+      host: "unlisted-domestic-bank.example"
+      dst_port: 443
+    expect:
+      policy: "🎯 全球直连"
+      tier: 5
+      dns_resolved: true
+      matched_type: "GEOIP"
+
+  - name: "tier5_unknown_overseas_domain_falls_to_final"
+    probe:
+      host: "unknown-overseas-app.example"
+      dst_port: 443
+    expect:
+      policy: "🐟 漏网之鱼"
+      tier: 5
+      dns_resolved: true
+      matched_type: "FINAL"
+
+  # ==================== 跨端特性差异验证（expect_by_client） ====================
+  - name: "cross_client_overseas_quic_udp_443"
+    probe:
+      host: "www.google.com"
+      dst_port: 443
+      protocol: "udp"
+    expect:
+      # Surge / Egern / Shadowrocket 在传输层由 block-quic 拦截，规则层仍命中代理组
+      policy: "🚀 节点选择"
+      tier: 3
+      dns_resolved: false
+    expect_by_client:
+      stash:
+        policy: "REJECT"
+        max_tier: 1
+        dns_resolved: false
+        matched_type: "AND"
+      mihomo:
+        policy: "REJECT"
+        max_tier: 1
+        dns_resolved: false
+        matched_type: "AND"
+      mihomo_desktop:
+        policy: "REJECT"
+        max_tier: 1
+        dns_resolved: false
+        matched_type: "AND"
+
+  - name: "cross_client_domestic_quic_udp_443_not_blocked"
+    probe:
+      host: "www.bilibili.com"
+      dst_port: 443
+      protocol: "udp"
+    expect:
+      policy: "📺 国内媒体"
+      tier: 3
+      dns_resolved: false
+
+  - name: "cross_client_desktop_process_obs_bypass"
+    probe:
+      host: "live-push.example.com"
+      dst_port: 1935
+      protocol: "tcp"
+      process_name: "obs64.exe"
+    expect:
+      # 移动端/非桌面端不注入 PROCESS-NAME 直连规则，落入 FINAL 兜底
+      policy: "🐟 漏网之鱼"
+      tier: 5
+      dns_resolved: true
+      matched_type: "FINAL"
+    expect_by_client:
+      mihomo_desktop:
+        policy: "DIRECT"
+        max_tier: 1
+        dns_resolved: false
+        matched_type: "PROCESS-NAME"
