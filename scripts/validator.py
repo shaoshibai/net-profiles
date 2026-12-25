@@ -56,10 +56,37 @@ def _is_valid_port_spec(value: str) -> bool:
     return True
 
 
+from functools import lru_cache
+
+_MASK_V4: tuple[int, ...] = tuple(
+    ((0xFFFFFFFF << (32 - p)) & 0xFFFFFFFF) if p > 0 else 0 for p in range(33)
+)
+_U128_MAX = (1 << 128) - 1
+_MASK_V6: tuple[int, ...] = tuple(
+    ((_U128_MAX << (128 - p)) & _U128_MAX) if p > 0 else 0 for p in range(129)
+)
+
+
+@lru_cache(maxsize=8192)
 def _wildcard_to_regex(pattern: str) -> re.Pattern[str]:
     escaped = re.escape(pattern)
     regex = "^" + escaped.replace(r"\*", ".*").replace(r"\?", ".") + "$"
     return re.compile(regex)
+
+
+@lru_cache(maxsize=8192)
+def _compile_domain_regex(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern)
+
+
+@lru_cache(maxsize=16384)
+def _parse_strict_network(
+    val: str,
+) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network | None, str | None]:
+    try:
+        return ipaddress.ip_network(val, strict=True), None
+    except ValueError as exc:
+        return None, str(exc)
 
 
 def _validate_single_rule(
@@ -121,44 +148,42 @@ def _validate_single_rule(
         return diags
 
     if rt == RuleType.IP_CIDR:
-        try:
-            net = ipaddress.ip_network(val, strict=True)
-            if net.version != 4:
-                diags.append(
-                    Diagnostic(
-                        level="ERROR",
-                        code="E004_BAD_VALUE",
-                        message=f"IP-CIDR 误填了 IPv6 网段 '{val}'，应使用 IP-CIDR6",
-                        loc=rule.loc,
-                    )
-                )
-        except ValueError as exc:
+        net, err = _parse_strict_network(val)
+        if net is None:
             diags.append(
                 Diagnostic(
                     level="ERROR",
                     code="E004_BAD_VALUE",
-                    message=f"IP-CIDR 非法或包含非零主机位 '{val}': {exc}",
+                    message=f"IP-CIDR 非法或包含非零主机位 '{val}': {err}",
+                    loc=rule.loc,
+                )
+            )
+        elif net.version != 4:
+            diags.append(
+                Diagnostic(
+                    level="ERROR",
+                    code="E004_BAD_VALUE",
+                    message=f"IP-CIDR 误填了 IPv6 网段 '{val}'，应使用 IP-CIDR6",
                     loc=rule.loc,
                 )
             )
     elif rt == RuleType.IP_CIDR6:
-        try:
-            net = ipaddress.ip_network(val, strict=True)
-            if net.version != 6:
-                diags.append(
-                    Diagnostic(
-                        level="ERROR",
-                        code="E004_BAD_VALUE",
-                        message=f"IP-CIDR6 误填了 IPv4 网段 '{val}'，应使用 IP-CIDR",
-                        loc=rule.loc,
-                    )
-                )
-        except ValueError as exc:
+        net, err = _parse_strict_network(val)
+        if net is None:
             diags.append(
                 Diagnostic(
                     level="ERROR",
                     code="E004_BAD_VALUE",
-                    message=f"IP-CIDR6 非法或包含非零主机位 '{val}': {exc}",
+                    message=f"IP-CIDR6 非法或包含非零主机位 '{val}': {err}",
+                    loc=rule.loc,
+                )
+            )
+        elif net.version != 6:
+            diags.append(
+                Diagnostic(
+                    level="ERROR",
+                    code="E004_BAD_VALUE",
+                    message=f"IP-CIDR6 误填了 IPv4 网段 '{val}'，应使用 IP-CIDR",
                     loc=rule.loc,
                 )
             )
@@ -224,7 +249,7 @@ def _validate_single_rule(
             )
     elif rt == RuleType.DOMAIN_REGEX:
         try:
-            re.compile(val)
+            _compile_domain_regex(val)
         except re.error as exc:
             diags.append(
                 Diagnostic(
@@ -306,14 +331,11 @@ def _rule_strictly_covers(broad: RuleIR, narrow: RuleIR) -> bool:
         return False
 
     if bt in (RuleType.IP_CIDR, RuleType.IP_CIDR6) and nt == bt:
-        try:
-            bnet = ipaddress.ip_network(bv, strict=True)
-            nnet = ipaddress.ip_network(nv, strict=True)
-            if bnet.version != nnet.version:
-                return False
-            return nnet.subnet_of(bnet) and nnet != bnet
-        except ValueError:
+        bnet, _ = _parse_strict_network(bv)
+        nnet, _ = _parse_strict_network(nv)
+        if bnet is None or nnet is None or bnet.version != nnet.version:
             return False
+        return nnet.subnet_of(bnet) and nnet != bnet
 
     return False
 
@@ -327,23 +349,32 @@ def _format_rule_brief(rule: RuleIR) -> str:
 
 
 def validate_rules(rules: Iterable[RuleIR]) -> list[Diagnostic]:
-    """执行单条校验 + 按 (tier 升序, 文件行序) 全局顺序流校验。"""
+    """执行单条校验 + 按 (tier 升序, 文件行序) 全局顺序流索引校验。"""
     indexed = list(enumerate(rules))
     # 稳定按 tier 升序扫描，同 tier 保持原始顺序（即文件行号顺序）
     ordered = [r for _, r in sorted(indexed, key=lambda pair: (pair[1].loc.tier, pair[0]))]
 
     diags: list[Diagnostic] = []
     seen_exact: dict[tuple, list[RuleIR]] = {}
-    prior_broad: list[RuleIR] = []
 
-    for rule in ordered:
+    # 域名后缀哈希、关键字 3-gram 索引、预编译通配符列表与 CIDR 掩码哈希索引
+    suffix_index: dict[str, list[tuple[int, RuleIR]]] = {}
+    kw_short: list[tuple[int, RuleIR]] = []
+    kw_trigram_index: dict[str, list[tuple[int, RuleIR]]] = {}
+    prior_wildcards: list[tuple[int, RuleIR, re.Pattern[str]]] = []
+    cidr4_index: dict[tuple[int, int], list[tuple[int, RuleIR]]] = {}
+    seen_v4_plen: set[int] = set()
+    cidr6_index: dict[tuple[int, int], list[tuple[int, RuleIR]]] = {}
+    seen_v6_plen: set[int] = set()
+
+    for order_idx, rule in enumerate(ordered):
         # 1. 单条合法性 & no-resolve 检查
         diags.extend(_validate_single_rule(rule))
 
         # 2. 同类型同值检查（E001_CONFLICT / W002_DUPLICATE）
         sig = rule.signature()
         exact_hit = False
-        for prev in seen_exact.get(sig, []):
+        for prev in seen_exact.get(sig, ()):
             if not _targets_overlap(prev.only_targets, rule.only_targets):
                 continue
             if prev.policy != rule.policy:
@@ -379,14 +410,123 @@ def validate_rules(rules: Iterable[RuleIR]) -> list[Diagnostic]:
                 exact_hit = True
                 break
 
-        # 3. 宽泛覆盖检查（E002_DEAD_RULE / W001_REDUNDANT）
+        # 3. 宽泛覆盖检查（E002_DEAD_RULE / W001_REDUNDANT）——索引查找最早命中的前置宽泛规则
+        rt = rule.rule_type
+        nv = rule.value
         if not exact_hit:
-            for prev in prior_broad:
-                if not _targets_overlap(prev.only_targets, rule.only_targets):
-                    continue
-                if not _rule_strictly_covers(prev, rule):
-                    continue
-                if prev.policy != rule.policy:
+            best_idx: int | None = None
+            best_prev: RuleIR | None = None
+            r_targets = rule.only_targets
+
+            if rt in (RuleType.DOMAIN, RuleType.DOMAIN_SUFFIX):
+                # (a) DOMAIN-SUFFIX 覆盖链（最多检查域名标签数次哈希）
+                if rt == RuleType.DOMAIN:
+                    for p_idx, prev in suffix_index.get(nv, ()):
+                        if best_idx is not None and p_idx >= best_idx:
+                            break
+                        if _targets_overlap(prev.only_targets, r_targets):
+                            best_idx, best_prev = p_idx, prev
+                            break
+                pos = nv.find(".")
+                while pos != -1:
+                    suf = nv[pos + 1 :]
+                    for p_idx, prev in suffix_index.get(suf, ()):
+                        if best_idx is not None and p_idx >= best_idx:
+                            break
+                        if _targets_overlap(prev.only_targets, r_targets):
+                            best_idx, best_prev = p_idx, prev
+                            break
+                    pos = nv.find(".", pos + 1)
+
+                # (b) DOMAIN-KEYWORD 子串覆盖
+                for p_idx, prev in kw_short:
+                    if best_idx is not None and p_idx >= best_idx:
+                        break
+                    if prev.value in nv and _targets_overlap(prev.only_targets, r_targets):
+                        best_idx, best_prev = p_idx, prev
+                        break
+                if kw_trigram_index and len(nv) >= 3:
+                    for tg in {nv[i : i + 3] for i in range(len(nv) - 2)}:
+                        for p_idx, prev in kw_trigram_index.get(tg, ()):
+                            if best_idx is not None and p_idx >= best_idx:
+                                break
+                            if prev.value in nv and _targets_overlap(
+                                prev.only_targets, r_targets
+                            ):
+                                best_idx, best_prev = p_idx, prev
+                                break
+
+                # (c) DOMAIN-WILDCARD 通配覆盖（仅对 DOMAIN 生效）
+                if rt == RuleType.DOMAIN and prior_wildcards:
+                    for p_idx, prev, pat in prior_wildcards:
+                        if best_idx is not None and p_idx >= best_idx:
+                            break
+                        if pat.match(nv) is not None and _targets_overlap(
+                            prev.only_targets, r_targets
+                        ):
+                            best_idx, best_prev = p_idx, prev
+                            break
+
+            elif rt == RuleType.DOMAIN_KEYWORD:
+                for p_idx, prev in kw_short:
+                    if best_idx is not None and p_idx >= best_idx:
+                        break
+                    if (
+                        prev.value in nv
+                        and prev.value != nv
+                        and _targets_overlap(prev.only_targets, r_targets)
+                    ):
+                        best_idx, best_prev = p_idx, prev
+                        break
+                if kw_trigram_index and len(nv) >= 3:
+                    for tg in {nv[i : i + 3] for i in range(len(nv) - 2)}:
+                        for p_idx, prev in kw_trigram_index.get(tg, ()):
+                            if best_idx is not None and p_idx >= best_idx:
+                                break
+                            if (
+                                prev.value in nv
+                                and prev.value != nv
+                                and _targets_overlap(prev.only_targets, r_targets)
+                            ):
+                                best_idx, best_prev = p_idx, prev
+                                break
+
+            elif rt == RuleType.IP_CIDR and seen_v4_plen:
+                nnet, _ = _parse_strict_network(nv)
+                if nnet is not None and nnet.version == 4:
+                    addr = int(nnet.network_address)
+                    n_plen = nnet.prefixlen
+                    for plen in seen_v4_plen:
+                        if plen >= n_plen:
+                            continue
+                        for p_idx, prev in cidr4_index.get(
+                            (addr & _MASK_V4[plen], plen), ()
+                        ):
+                            if best_idx is not None and p_idx >= best_idx:
+                                break
+                            if _targets_overlap(prev.only_targets, r_targets):
+                                best_idx, best_prev = p_idx, prev
+                                break
+
+            elif rt == RuleType.IP_CIDR6 and seen_v6_plen:
+                nnet, _ = _parse_strict_network(nv)
+                if nnet is not None and nnet.version == 6:
+                    addr = int(nnet.network_address)
+                    n_plen = nnet.prefixlen
+                    for plen in seen_v6_plen:
+                        if plen >= n_plen:
+                            continue
+                        for p_idx, prev in cidr6_index.get(
+                            (addr & _MASK_V6[plen], plen), ()
+                        ):
+                            if best_idx is not None and p_idx >= best_idx:
+                                break
+                            if _targets_overlap(prev.only_targets, r_targets):
+                                best_idx, best_prev = p_idx, prev
+                                break
+
+            if best_prev is not None:
+                if best_prev.policy != rule.policy:
                     if "E002_DEAD_RULE" not in rule.lint_ignore:
                         diags.append(
                             Diagnostic(
@@ -394,13 +534,12 @@ def validate_rules(rules: Iterable[RuleIR]) -> list[Diagnostic]:
                                 code="E002_DEAD_RULE",
                                 message=(
                                     f"死规则被吞并：{_format_rule_brief(rule)} 被前置更宽泛规则 "
-                                    f"{prev.loc.file}:{prev.loc.line} ({_format_rule_brief(prev)}) 提前截胡"
+                                    f"{best_prev.loc.file}:{best_prev.loc.line} ({_format_rule_brief(best_prev)}) 提前截胡"
                                 ),
                                 loc=rule.loc,
-                                related_loc=prev.loc,
+                                related_loc=best_prev.loc,
                             )
                         )
-                    break
                 else:
                     if "W001_REDUNDANT" not in rule.lint_ignore:
                         diags.append(
@@ -409,23 +548,42 @@ def validate_rules(rules: Iterable[RuleIR]) -> list[Diagnostic]:
                                 code="W001_REDUNDANT",
                                 message=(
                                     f"冗余规则：{_format_rule_brief(rule)} 已被前置同策略规则 "
-                                    f"{prev.loc.file}:{prev.loc.line} ({_format_rule_brief(prev)}) 覆盖"
+                                    f"{best_prev.loc.file}:{best_prev.loc.line} ({_format_rule_brief(best_prev)}) 覆盖"
                                 ),
                                 loc=rule.loc,
-                                related_loc=prev.loc,
+                                related_loc=best_prev.loc,
                             )
                         )
-                    break
 
         seen_exact.setdefault(sig, []).append(rule)
-        if rule.rule_type in (
-            RuleType.DOMAIN_SUFFIX,
-            RuleType.DOMAIN_KEYWORD,
-            RuleType.DOMAIN_WILDCARD,
-            RuleType.IP_CIDR,
-            RuleType.IP_CIDR6,
-        ):
-            prior_broad.append(rule)
+        if rt == RuleType.DOMAIN_SUFFIX:
+            suffix_index.setdefault(nv, []).append((order_idx, rule))
+        elif rt == RuleType.DOMAIN_KEYWORD:
+            if len(nv) >= 3:
+                kw_trigram_index.setdefault(nv[:3], []).append((order_idx, rule))
+            elif nv:
+                kw_short.append((order_idx, rule))
+        elif rt == RuleType.DOMAIN_WILDCARD:
+            try:
+                prior_wildcards.append((order_idx, rule, _wildcard_to_regex(nv)))
+            except re.error:
+                pass
+        elif rt == RuleType.IP_CIDR:
+            bnet, _ = _parse_strict_network(nv)
+            if bnet is not None and bnet.version == 4:
+                plen = bnet.prefixlen
+                seen_v4_plen.add(plen)
+                cidr4_index.setdefault((int(bnet.network_address), plen), []).append(
+                    (order_idx, rule)
+                )
+        elif rt == RuleType.IP_CIDR6:
+            bnet, _ = _parse_strict_network(nv)
+            if bnet is not None and bnet.version == 6:
+                plen = bnet.prefixlen
+                seen_v6_plen.add(plen)
+                cidr6_index.setdefault((int(bnet.network_address), plen), []).append(
+                    (order_idx, rule)
+                )
 
     return diags
 

@@ -68,6 +68,7 @@ EGERN_TYPE_ALIASES: dict[str, RuleType] = {
     "ip_cidr": RuleType.IP_CIDR,
     "ip_cidr6": RuleType.IP_CIDR6,
     "ip_asn": RuleType.IP_ASN,
+    "asn": RuleType.IP_ASN,
     "geoip": RuleType.GEOIP,
     "dest_port": RuleType.DEST_PORT,
     "protocol": RuleType.PROTOCOL,
@@ -75,6 +76,7 @@ EGERN_TYPE_ALIASES: dict[str, RuleType] = {
     "and": RuleType.AND,
     "or": RuleType.OR,
     "not": RuleType.NOT,
+    "default": RuleType.FINAL,
 }
 
 KNOWN_RULE_OPTIONS: frozenset[str] = frozenset(
@@ -223,9 +225,34 @@ def extract_directives(comment: str) -> tuple[frozenset[str], frozenset[str]]:
     return frozenset(only_targets), frozenset(lint_ignore)
 
 
+def _has_closing_quote(text: str, start: int, quote: str) -> bool:
+    """检查从 start 起是否存在未转义的闭合引号。"""
+    escaped = False
+    for ch in text[start:]:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == quote:
+            return True
+    return False
+
+
+def _strip_outer_quotes(val: str) -> str:
+    """剥离成对首尾引号（保留正则反斜杠转义，仅还原同种引号转义）。"""
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        q = val[0]
+        return val[1:-1].replace(f"\\{q}", q)
+    return val
+
+
 def split_inline_comment(line: str) -> tuple[str, str]:
-    """分离行主体与行尾 `# ...` 注释（忽略引号内部或正则表达式转义）。"""
+    """分离行主体与行尾 `# ...` 注释（保护引号、字符集 `[]`、量词 `{}` 及无前导空白的 `#`）。"""
     in_quote: str | None = None
+    in_bracket = False
+    brace_depth = 0
     escaped = False
     for idx, ch in enumerate(line):
         if escaped:
@@ -238,33 +265,86 @@ def split_inline_comment(line: str) -> tuple[str, str]:
             if ch == in_quote:
                 in_quote = None
             continue
-        if ch in ('"', "'"):
+        if in_bracket:
+            if ch == "]":
+                in_bracket = False
+            continue
+        if ch in ('"', "'") and _has_closing_quote(line, idx + 1, ch):
             in_quote = ch
             continue
-        if ch == "#":
+        if ch == "[":
+            in_bracket = True
+            continue
+        if ch == "{":
+            brace_depth += 1
+            continue
+        if ch == "}" and brace_depth > 0:
+            brace_depth -= 1
+            continue
+        if ch == "#" and brace_depth == 0 and (idx == 0 or line[idx - 1].isspace()):
             return line[:idx].rstrip(), line[idx + 1 :].strip()
     return line.rstrip(), ""
 
 
 def split_top_level(expr: str, sep: str = ",") -> list[str]:
-    """按顶层分隔符切分表达式，忽略嵌套括号内的分隔符。"""
+    """按顶层分隔符切分表达式，忽略 `()`、`[]`、`{}`、引号及反斜杠转义内的分隔符。"""
     parts: list[str] = []
     buf: list[str] = []
-    depth = 0
-    for ch in expr:
+    in_quote: str | None = None
+    in_bracket = False
+    paren_depth = 0
+    brace_depth = 0
+    escaped = False
+
+    for idx, ch in enumerate(expr):
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            buf.append(ch)
+            escaped = True
+            continue
+        if in_quote:
+            buf.append(ch)
+            if ch == in_quote:
+                in_quote = None
+            continue
+        if in_bracket:
+            buf.append(ch)
+            if ch == "]":
+                in_bracket = False
+            continue
+        if ch in ('"', "'") and _has_closing_quote(expr, idx + 1, ch):
+            in_quote = ch
+            buf.append(ch)
+            continue
+        if ch == "[":
+            in_bracket = True
+            buf.append(ch)
+            continue
         if ch == "(":
-            depth += 1
+            paren_depth += 1
             buf.append(ch)
         elif ch == ")":
-            depth -= 1
+            paren_depth -= 1
+            if paren_depth < 0:
+                raise ValueError(f"括号不匹配: {expr}")
             buf.append(ch)
-        elif ch == sep and depth == 0:
+        elif ch == "{":
+            brace_depth += 1
+            buf.append(ch)
+        elif ch == "}" and brace_depth > 0:
+            brace_depth -= 1
+            buf.append(ch)
+        elif ch == sep and paren_depth == 0 and brace_depth == 0:
             parts.append("".join(buf).strip())
             buf = []
         else:
             buf.append(ch)
+
     parts.append("".join(buf).strip())
-    if depth != 0:
+    if paren_depth != 0:
         raise ValueError(f"括号不匹配: {expr}")
     return parts
 
@@ -382,14 +462,14 @@ def _parse_rule_body(
     if len(parts) < 2 or not parts[1]:
         raise ValueError(f"规则 {raw_type} 缺少匹配值: {body}")
 
-    val = normalize_value(rule_type, parts[1])
+    val = normalize_value(rule_type, _strip_outer_quotes(parts[1].strip()))
     policy = default_policy
     raw_options = []
 
     if has_policy:
         if len(parts) < 3 or not parts[2]:
             raise ValueError(f"规则 {raw_type} 缺少策略名: {body}")
-        policy = parts[2].strip()
+        policy = _strip_outer_quotes(parts[2].strip())
         raw_options = [p.strip().lower() for p in parts[3:] if p.strip()]
     else:
         for opt in parts[2:]:
@@ -544,6 +624,18 @@ def _parse_egern_dict_rule(
     opts: list[str] = []
     if body.get("no_resolve") is True:
         opts.append("no-resolve")
+
+    if rule_type == RuleType.FINAL:
+        return RuleIR(
+            rule_type=RuleType.FINAL,
+            value="",
+            policy=str(policy) if policy is not None else None,
+            options=(),
+            children=(),
+            loc=loc,
+            only_targets=only_targets,
+            lint_ignore=lint_ignore,
+        )
 
     if rule_type in COMPOUND_TYPES:
         raw_match = body.get("match")

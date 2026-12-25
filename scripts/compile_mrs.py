@@ -67,7 +67,8 @@ def compile_mrs_directory(
     out_dir.mkdir(parents=True, exist_ok=True)
     txt_files = sorted(src_dir.glob("*.txt"))
     if not txt_files:
-        raise RuntimeError(f"{src_dir} 中没有任何待编译的 .txt 文件")
+        print(f"WARN: {src_dir} 中没有任何待编译的 .txt 文件，跳过 .mrs 编译")
+        return []
 
     compiled: list[Path] = []
     for txt_path in txt_files:
@@ -90,7 +91,13 @@ def compile_mrs_directory(
             str(txt_path),
             str(out_path),
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout).strip()
             raise RuntimeError(

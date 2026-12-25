@@ -1493,7 +1493,12 @@ def collect_artifact_metadata(
 def _git_head_sha(root: Path = ROOT) -> str:
     try:
         out = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=root, text=True, stderr=subprocess.DEVNULL
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stderr=subprocess.DEVNULL,
         ).strip()
         return out or "unknown"
     except (OSError, subprocess.CalledProcessError):

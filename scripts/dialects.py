@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import json
 from typing import Mapping
 
 from ir import COMPOUND_TYPES, Diagnostic, RuleIR, RuleType
@@ -51,13 +52,14 @@ _EGERN_YAML_KEYS: dict[RuleType, str] = {
     RuleType.DOMAIN_REGEX: "domain_regex",
     RuleType.IP_CIDR: "ip_cidr",
     RuleType.IP_CIDR6: "ip_cidr6",
-    RuleType.IP_ASN: "ip_asn",
+    RuleType.IP_ASN: "asn",
     RuleType.GEOIP: "geoip",
     RuleType.DEST_PORT: "dest_port",
     RuleType.PROTOCOL: "protocol",
     RuleType.AND: "and",
     RuleType.OR: "or",
     RuleType.NOT: "not",
+    RuleType.FINAL: "default",
 }
 
 
@@ -76,7 +78,7 @@ CLIENT_REGISTRY: dict[str, ClientSpec] = {
             RuleType.DOMAIN_SUFFIX: DialectAction.NATIVE,
             RuleType.DOMAIN_KEYWORD: DialectAction.NATIVE,
             RuleType.DOMAIN_WILDCARD: DialectAction.NATIVE,
-            RuleType.DOMAIN_REGEX: DialectAction.NATIVE,
+            RuleType.DOMAIN_REGEX: DialectAction.REJECT,
             RuleType.IP_CIDR: DialectAction.NATIVE,
             RuleType.IP_CIDR6: DialectAction.NATIVE,
             RuleType.IP_ASN: DialectAction.NATIVE,
@@ -112,7 +114,7 @@ CLIENT_REGISTRY: dict[str, ClientSpec] = {
             RuleType.DOMAIN_REGEX: DialectAction.NATIVE,
             RuleType.IP_CIDR: DialectAction.NATIVE,
             RuleType.IP_CIDR6: DialectAction.NATIVE,
-            RuleType.IP_ASN: DialectAction.NATIVE,
+            RuleType.IP_ASN: DialectAction.TRANSFORM,
             RuleType.GEOIP: DialectAction.NATIVE,
             RuleType.GEOSITE: DialectAction.REJECT,
             RuleType.DEST_PORT: DialectAction.NATIVE,
@@ -121,7 +123,7 @@ CLIENT_REGISTRY: dict[str, ClientSpec] = {
             RuleType.AND: DialectAction.NATIVE,
             RuleType.OR: DialectAction.NATIVE,
             RuleType.NOT: DialectAction.NATIVE,
-            RuleType.FINAL: DialectAction.NATIVE,
+            RuleType.FINAL: DialectAction.TRANSFORM,
         },
         type_aliases=_EGERN_YAML_KEYS,
         allowed_options=frozenset({"no-resolve"}),
@@ -351,6 +353,45 @@ def lower_rule_for_client(
     if any(d.level == "ERROR" for d in diags):
         return None, diags
 
+    # Surge / Shadowrocket / Egern 不支持斜杠分隔的多端口 DEST-PORT（如 80/443），自动降级拆分为 OR 复合规则
+    if (
+        rule.rule_type == RuleType.DEST_PORT
+        and "/" in rule.value
+        and spec.name in ("surge", "shadowrocket", "egern")
+    ):
+        port_tokens = [tok.strip() for tok in rule.value.split("/") if tok.strip()]
+        if len(port_tokens) >= 2:
+            port_emitted = spec.type_aliases.get(
+                RuleType.DEST_PORT, RuleType.DEST_PORT.value
+            )
+            or_emitted = spec.type_aliases.get(RuleType.OR, RuleType.OR.value)
+            port_children = tuple(
+                LoweredRule(
+                    client=spec.name,
+                    rule_type=RuleType.DEST_PORT,
+                    emitted_type=port_emitted,
+                    value=tok,
+                    policy=None,
+                    options=(),
+                    children=(),
+                    source=rule,
+                )
+                for tok in port_tokens
+            )
+            return (
+                LoweredRule(
+                    client=spec.name,
+                    rule_type=RuleType.OR,
+                    emitted_type=or_emitted,
+                    value="",
+                    policy=rule.policy,
+                    options=rule.options,
+                    children=port_children,
+                    source=rule,
+                ),
+                diags,
+            )
+
     if action == DialectAction.TRANSFORM:
         emitted_type = spec.type_aliases[rule.rule_type]
     else:
@@ -441,6 +482,12 @@ def render_egern_yaml(
     key = lowered.emitted_type
     policy = policy_override if policy_override is not None else lowered.policy
 
+    if lowered.rule_type == RuleType.FINAL:
+        lines = [f"{pad}- {key}:"]
+        if include_policy and policy:
+            lines.append(f"{inner_pad}policy: {json.dumps(policy, ensure_ascii=False)}")
+        return "\n".join(lines)
+
     if lowered.rule_type in COMPOUND_TYPES:
         lines = [f"{pad}- {key}:", f"{inner_pad}match:"]
         for child in lowered.children:
@@ -452,17 +499,17 @@ def render_egern_yaml(
                 )
             )
         if include_policy and policy:
-            lines.append(f'{inner_pad}policy: "{policy}"')
+            lines.append(f"{inner_pad}policy: {json.dumps(policy, ensure_ascii=False)}")
         return "\n".join(lines)
 
     lines = [
         f"{pad}- {key}:",
-        f'{inner_pad}match: "{lowered.value}"',
+        f"{inner_pad}match: {json.dumps(lowered.value, ensure_ascii=False)}",
     ]
     if "no-resolve" in lowered.options:
         lines.append(f"{inner_pad}no_resolve: true")
     if include_policy and policy:
-        lines.append(f'{inner_pad}policy: "{policy}"')
+        lines.append(f"{inner_pad}policy: {json.dumps(policy, ensure_ascii=False)}")
     return "\n".join(lines)
 
 
