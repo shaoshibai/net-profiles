@@ -1673,6 +1673,137 @@ def finalize_manifest(dist_dir: Path, *, mrs_meta_path: Path | None = None) -> P
     )
 
 
+_MIHOMO_BUILTIN_POLICIES: frozenset[str] = frozenset(
+    {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
+)
+
+
+def render_mihomo_smoke_config(profile: ProfileConfig) -> str:
+    """按当前生效的 ProfileConfig 动态渲染 Mihomo 真内核语法冒烟配置（兼容任意自定义/特殊字符/Fork 策略名）。"""
+    apns_p = profile.policy("apns")
+    proxy_p = profile.policy("proxy")
+    direct_p = profile.policy("direct")
+    final_p = profile.policy("final")
+
+    proxy_groups: list[dict[str, Any]] = []
+    seen_groups: set[str] = set()
+
+    if apns_p not in _MIHOMO_BUILTIN_POLICIES and apns_p not in seen_groups:
+        seen_groups.add(apns_p)
+        proxy_groups.append(
+            {
+                "name": apns_p,
+                "type": "fallback",
+                "proxies": ["dummy-apns-node"],
+                "url": "http://www.gstatic.com/generate_204",
+                "interval": 600,
+                "timeout": 5000,
+            }
+        )
+
+    if proxy_p not in _MIHOMO_BUILTIN_POLICIES and proxy_p not in seen_groups:
+        seen_groups.add(proxy_p)
+        proxy_groups.append(
+            {
+                "name": proxy_p,
+                "type": "select",
+                "proxies": ["dummy-apns-node", "DIRECT"],
+            }
+        )
+
+    proxy_ref = proxy_p if (proxy_p in seen_groups or proxy_p in _MIHOMO_BUILTIN_POLICIES) else "DIRECT"
+
+    if direct_p not in _MIHOMO_BUILTIN_POLICIES and direct_p not in seen_groups:
+        seen_groups.add(direct_p)
+        cands = ["DIRECT"] + ([proxy_ref] if proxy_ref != "DIRECT" else ["dummy-apns-node"])
+        proxy_groups.append(
+            {
+                "name": direct_p,
+                "type": "select",
+                "proxies": cands,
+            }
+        )
+
+    direct_ref = direct_p if (direct_p in seen_groups or direct_p in _MIHOMO_BUILTIN_POLICIES) else "DIRECT"
+
+    if final_p not in _MIHOMO_BUILTIN_POLICIES and final_p not in seen_groups:
+        seen_groups.add(final_p)
+        cands = dedup([proxy_ref, direct_ref, "dummy-apns-node"])
+        proxy_groups.append(
+            {
+                "name": final_p,
+                "type": "select",
+                "proxies": cands,
+            }
+        )
+
+    doc: dict[str, Any] = {
+        "mixed-port": 7890,
+        "allow-lan": False,
+        "mode": "rule",
+        "ipv6": True,
+        "log-level": "warning",
+        "proxies": [
+            {
+                "name": "dummy-apns-node",
+                "type": "socks5",
+                "server": "127.0.0.1",
+                "port": 1080,
+                "udp": True,
+            }
+        ],
+        "proxy-groups": proxy_groups,
+        "rule-providers": {
+            "apns-pure": {
+                "type": "file",
+                "behavior": "classical",
+                "format": "text",
+                "path": "./rules/apns.list",
+            },
+            "apns-domain-mrs": {
+                "type": "file",
+                "behavior": "domain",
+                "format": "mrs",
+                "path": "./mrs/apns-domain.mrs",
+            },
+            "apns-ipcidr-mrs": {
+                "type": "file",
+                "behavior": "ipcidr",
+                "format": "mrs",
+                "path": "./mrs/apns-ipcidr.mrs",
+            },
+            "security-direct-domain-mrs": {
+                "type": "file",
+                "behavior": "domain",
+                "format": "mrs",
+                "path": "./mrs/security-direct-domain.mrs",
+            },
+            "security-direct-ipcidr-mrs": {
+                "type": "file",
+                "behavior": "ipcidr",
+                "format": "mrs",
+                "path": "./mrs/security-direct-ipcidr.mrs",
+            },
+        },
+        "rules": [
+            f"RULE-SET,apns-pure,{apns_p}",
+            f"RULE-SET,apns-domain-mrs,{apns_p}",
+            f"RULE-SET,apns-ipcidr-mrs,{apns_p},no-resolve",
+            f"AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),{apns_p}",
+            f"RULE-SET,security-direct-domain-mrs,{direct_p}",
+            f"RULE-SET,security-direct-ipcidr-mrs,{direct_p},no-resolve",
+            f"DOMAIN-SUFFIX,openai.com,{proxy_p}",
+            "PROCESS-NAME,obs64.exe,DIRECT",
+            f"MATCH,{final_p}",
+        ],
+    }
+
+    header = (
+        "# 极简 Mihomo 真内核语法冒烟配置（由 ProfileConfig 动态渲染，供 mihomo -d <home> -t -f 校验）\n"
+    )
+    return header + yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
+
+
 def format_diagnostic(diag: Diagnostic, *, github_actions: bool) -> str:
     related = (
         f" (related: {diag.related_loc.file}:{diag.related_loc.line})"
@@ -1742,6 +1873,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="刷新指定 dist 目录的 manifest.json（纳入新编译的 mrs/*.mrs 字节大小与 sha256）",
     )
+    parser.add_argument(
+        "--emit-mihomo-smoke",
+        type=Path,
+        default=None,
+        help="按当前 --profile 动态渲染 Mihomo 真内核冒烟配置 YAML 到指定路径",
+    )
     return parser.parse_args(argv)
 
 
@@ -1756,6 +1893,24 @@ def main(argv: list[str] | None = None) -> int:
             else ROOT / args.finalize_manifest
         )
         finalize_manifest(dist_target)
+        return 0
+
+    if args.emit_mihomo_smoke is not None:
+        prof, p_diags = load_profile(args.profile, root=ROOT, raise_on_error=False)
+        if prof is None:
+            for d in p_diags:
+                print(format_diagnostic(d, github_actions=gh_actions), file=sys.stderr)
+            return 1
+        out_smoke = (
+            args.emit_mihomo_smoke
+            if args.emit_mihomo_smoke.is_absolute()
+            else ROOT / args.emit_mihomo_smoke
+        )
+        out_smoke.parent.mkdir(parents=True, exist_ok=True)
+        out_smoke.write_text(
+            render_mihomo_smoke_config(prof), encoding="utf-8", newline="\n"
+        )
+        print(f"Mihomo smoke config: {out_smoke}")
         return 0
 
     result = compile_pipeline(profile_path=args.profile)

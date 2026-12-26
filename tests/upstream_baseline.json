@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at_utc": "2026-12-24T04:37:12Z",
+  "generated_at_utc": "2026-12-26T00:29:00Z",
   "sources": {
     "https://ruleset.skk.moe/Clash/non_ip/apple_cn.txt": {
       "short_name": "non_ip/apple_cn.txt",
@@ -8,10 +8,10 @@
       "valid_rules": 9,
       "sha256": "dab7ab087fa610067ac0c936ba9a27dde6a1a0a8d8580c3b8fb2933e78a4c815",
       "min_rules": 3,
-      "min_abs_delta": 5,
+      "min_abs_delta": 10,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://ruleset.skk.moe/Clash/non_ip/microsoft_cdn.txt": {
       "short_name": "non_ip/microsoft_cdn.txt",
@@ -19,21 +19,21 @@
       "valid_rules": 47,
       "sha256": "5b9d797c3706637bd72d910f16c865be6fb7816e754261df9a9bb317e9681c47",
       "min_rules": 18,
-      "min_abs_delta": 5,
+      "min_abs_delta": 10,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/steam@cn.list": {
       "short_name": "classical/steam@cn.list",
       "format": "classical",
-      "valid_rules": 19,
-      "sha256": "79e907235e9b2e7963fda08fddc3f0bd75b0a74763e831bb201456779b1505d5",
-      "min_rules": 7,
-      "min_abs_delta": 5,
+      "valid_rules": 17,
+      "sha256": "920c9d4441033fe4ae2fc1aec5ecaab27e4caff22c9d6745633c2036c61a1991",
+      "min_rules": 6,
+      "min_abs_delta": 10,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://ruleset.skk.moe/Clash/non_ip/apple_intelligence.txt": {
       "short_name": "non_ip/apple_intelligence.txt",
@@ -41,98 +41,98 @@
       "valid_rules": 5,
       "sha256": "f154b0909bb142758839d02ef916c263200ff76dd88bc5d45751d6585d934eb9",
       "min_rules": 2,
-      "min_abs_delta": 5,
+      "min_abs_delta": 10,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/youtube.list": {
       "short_name": "classical/youtube.list",
       "format": "classical",
       "valid_rules": 179,
-      "sha256": "0646cbe8857e7b529eb2dbe8f722ca3affbb1021c41e5a476c2427e611fd1ae9",
+      "sha256": "09fefb00bd15f9b87a4a053eb29fbfe34b19a84280dd0d8c324b21ee2bcae218",
       "min_rules": 71,
       "min_abs_delta": 5,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/tiktok.list": {
       "short_name": "classical/tiktok.list",
       "format": "classical",
       "valid_rules": 40,
-      "sha256": "ee758feb97468bfeb83cd0fceca9983f815021042972757850bffd2e2523f740",
+      "sha256": "c93920549a3637c9cad2b05c3249bda1367fdce0c36789687523306c3b16bd0c",
       "min_rules": 16,
-      "min_abs_delta": 5,
+      "min_abs_delta": 10,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/netflix.list": {
       "short_name": "classical/netflix.list",
       "format": "classical",
       "valid_rules": 28,
-      "sha256": "6b76f4f391dd5beefb316383c65a2c587ff2ee8ace61e49106dab438d3ab9344",
+      "sha256": "18b74cba02ea3eee4d91f245b91b106c078c46bd899654ad92a1b8b934d94701",
       "min_rules": 11,
-      "min_abs_delta": 5,
+      "min_abs_delta": 10,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/disney.list": {
       "short_name": "classical/disney.list",
       "format": "classical",
-      "valid_rules": 225,
-      "sha256": "6865ac7052f4c62bd120117c1d60c0066e1f61d28c46511746a117c5a09e8e24",
-      "min_rules": 90,
+      "valid_rules": 223,
+      "sha256": "13ed047b3a1d3aac4d4fb4f94d8234993a32984e7429e6e146ee68bb6619b112",
+      "min_rules": 89,
       "min_abs_delta": 5,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/spotify.list": {
       "short_name": "classical/spotify.list",
       "format": "classical",
       "valid_rules": 28,
-      "sha256": "75fdf65b60e757064eb8d86026ca863b7341af62f58454493f858138a91ce150",
+      "sha256": "4de31f9446fbcd065506706d86feb930492e2888fdace92e2709709438a247fd",
       "min_rules": 11,
-      "min_abs_delta": 5,
+      "min_abs_delta": 10,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/onedrive.list": {
       "short_name": "classical/onedrive.list",
       "format": "classical",
-      "valid_rules": 19,
-      "sha256": "2a78a17c0f019594df528b6adfe567ee110e2908a5aac0be5959b77401c0f83d",
-      "min_rules": 7,
-      "min_abs_delta": 5,
+      "valid_rules": 11,
+      "sha256": "11f2dca0dfb48e0b235ef2b1c6550e96c279c57717d4e0e82fce95eeed20a78c",
+      "min_rules": 4,
+      "min_abs_delta": 10,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/steam.list": {
       "short_name": "classical/steam.list",
       "format": "classical",
       "valid_rules": 61,
-      "sha256": "d1e5e1981ea00317b7f691da269cf53cd1110aeda34d43cb3acd7da521e2ad23",
+      "sha256": "90d36398166f6c4928b472fceff7c49afce165ba25b6d8602604e2f88dda834c",
       "min_rules": 24,
       "min_abs_delta": 5,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/apple.list": {
       "short_name": "classical/apple.list",
       "format": "classical",
-      "valid_rules": 1675,
-      "sha256": "b13fcd2dff3eda310f15465d452c28efb9fbd0ca6bdb6cbed3977aa8c57c9a3a",
-      "min_rules": 670,
+      "valid_rules": 1668,
+      "sha256": "19fff730dcb7b95aabb78a38062c9e6959c5a1b8a5f12ea9c2f5f1d1b21ebe2f",
+      "min_rules": 667,
       "min_abs_delta": 5,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://ruleset.skk.moe/Clash/non_ip/microsoft.txt": {
       "short_name": "non_ip/microsoft.txt",
@@ -143,7 +143,7 @@
       "min_abs_delta": 5,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://ruleset.skk.moe/Clash/non_ip/telegram.txt": {
       "short_name": "non_ip/telegram.txt",
@@ -151,10 +151,10 @@
       "valid_rules": 14,
       "sha256": "eed101296c0c10c7d7644e9cbb9966eccd3559174d736c1cfcb2f8f719eddea7",
       "min_rules": 5,
-      "min_abs_delta": 5,
+      "min_abs_delta": 10,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://ruleset.skk.moe/Clash/non_ip/cdn.txt": {
       "short_name": "non_ip/cdn.txt",
@@ -165,7 +165,7 @@
       "min_abs_delta": 5,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://ruleset.skk.moe/Clash/non_ip/global.txt": {
       "short_name": "non_ip/global.txt",
@@ -176,7 +176,7 @@
       "min_abs_delta": 5,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://ruleset.skk.moe/Clash/non_ip/domestic.txt": {
       "short_name": "non_ip/domestic.txt",
@@ -187,7 +187,7 @@
       "min_abs_delta": 5,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://ruleset.skk.moe/Clash/non_ip/direct.txt": {
       "short_name": "non_ip/direct.txt",
@@ -198,7 +198,7 @@
       "min_abs_delta": 5,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://ruleset.skk.moe/Clash/ip/apple_services.txt": {
       "short_name": "ip/apple_services.txt",
@@ -206,10 +206,10 @@
       "valid_rules": 10,
       "sha256": "18ff4d0cdc62713c14b0bb260714dd1357c077af206d4f60e15325a1e9733974",
       "min_rules": 4,
-      "min_abs_delta": 5,
+      "min_abs_delta": 10,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     },
     "https://ruleset.skk.moe/Clash/ip/telegram.txt": {
       "short_name": "ip/telegram.txt",
@@ -217,10 +217,10 @@
       "valid_rules": 13,
       "sha256": "0490dffd73c34bee99c6dcc5ee23dace25a6ec85a142e5ab9e27644ebcad7986",
       "min_rules": 5,
-      "min_abs_delta": 5,
+      "min_abs_delta": 10,
       "max_drop_ratio": 0.3,
       "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-24T04:37:12Z"
+      "last_checked": "2026-12-26T00:29:00Z"
     }
   }
 }

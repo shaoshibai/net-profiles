@@ -1,49 +1,39 @@
-# 极简 Mihomo 真内核语法冒烟配置（供 CI 执行 mihomo -d <home> -t -f tests/mihomo_smoke_config.yaml 校验）
-# 同时挂载：
-#   1. 单一纯文本规则源 rules/apns.list（format: text, behavior: classical）
-#   2. 自动分桶编译的二进制 .mrs 规则集 mrs/*.mrs（format: mrs, behavior: domain / ipcidr）
-#   3. Mihomo 方言规则（DST-PORT / PROCESS-NAME / AND / MATCH）与主模板真实策略组名
-
+# 极简 Mihomo 真内核语法冒烟配置（由 ProfileConfig 动态渲染，供 mihomo -d <home> -t -f 校验）
 mixed-port: 7890
 allow-lan: false
 mode: rule
 ipv6: true
 log-level: warning
-
 proxies:
-  - name: "dummy-apns-node"
-    type: socks5
-    server: 127.0.0.1
-    port: 1080
-    udp: true
-
+- name: dummy-apns-node
+  type: socks5
+  server: 127.0.0.1
+  port: 1080
+  udp: true
 proxy-groups:
-  - name: "APNs"
-    type: fallback
-    proxies:
-      - "dummy-apns-node"
-    url: "http://www.gstatic.com/generate_204"
-    interval: 600
-    timeout: 5000
-
-  - name: "🚀 节点选择"
-    type: select
-    proxies:
-      - "dummy-apns-node"
-      - DIRECT
-
-  - name: "🎯 全球直连"
-    type: select
-    proxies:
-      - DIRECT
-      - "🚀 节点选择"
-
-  - name: "🐟 漏网之鱼"
-    type: select
-    proxies:
-      - "🚀 节点选择"
-      - "🎯 全球直连"
-
+- name: APNs
+  type: fallback
+  proxies:
+  - dummy-apns-node
+  url: http://www.gstatic.com/generate_204
+  interval: 600
+  timeout: 5000
+- name: 🚀 节点选择
+  type: select
+  proxies:
+  - dummy-apns-node
+  - DIRECT
+- name: 🎯 全球直连
+  type: select
+  proxies:
+  - DIRECT
+  - 🚀 节点选择
+- name: 🐟 漏网之鱼
+  type: select
+  proxies:
+  - 🚀 节点选择
+  - 🎯 全球直连
+  - dummy-apns-node
 rule-providers:
   apns-pure:
     type: file
@@ -70,14 +60,13 @@ rule-providers:
     behavior: ipcidr
     format: mrs
     path: ./mrs/security-direct-ipcidr.mrs
-
 rules:
-  - "RULE-SET,apns-pure,APNs"
-  - "RULE-SET,apns-domain-mrs,APNs"
-  - "RULE-SET,apns-ipcidr-mrs,APNs,no-resolve"
-  - "AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),APNs"
-  - "RULE-SET,security-direct-domain-mrs,🎯 全球直连"
-  - "RULE-SET,security-direct-ipcidr-mrs,🎯 全球直连,no-resolve"
-  - "DOMAIN-SUFFIX,openai.com,🚀 节点选择"
-  - "PROCESS-NAME,obs64.exe,DIRECT"
-  - "MATCH,🐟 漏网之鱼"
+- RULE-SET,apns-pure,APNs
+- RULE-SET,apns-domain-mrs,APNs
+- RULE-SET,apns-ipcidr-mrs,APNs,no-resolve
+- AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),APNs
+- RULE-SET,security-direct-domain-mrs,🎯 全球直连
+- RULE-SET,security-direct-ipcidr-mrs,🎯 全球直连,no-resolve
+- DOMAIN-SUFFIX,openai.com,🚀 节点选择
+- PROCESS-NAME,obs64.exe,DIRECT
+- MATCH,🐟 漏网之鱼

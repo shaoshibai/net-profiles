@@ -488,3 +488,58 @@ def load_profile(
         ),
     )
     return cfg, []
+
+
+def verify_fork_isolation(
+    dist_dir: Path,
+    default_profile: ProfileConfig,
+    fork_profile: ProfileConfig,
+) -> list[str]:
+    """校验 Fork 渲染产物彻底脱敏：仅包含 Fork 目标标识，不含默认仓库 slug、个人非 ASCII 策略名或 U+FE0F。
+
+    注意：使用组合串 `owner/name`（`repo.slug`）及 `github.com/<owner>/` 匹配仓库标识，
+    避免当 `repo.name` 取 `"rules"` 等常见单词时对 `rules/apns.list` 或 `+rules:` 产生子串误报。
+    """
+    errors: list[str] = []
+    if not dist_dir.is_dir():
+        return [f"Fork 构建目录不存在: {dist_dir}"]
+
+    fork_policy_values = set(fork_profile.policies.values())
+    forbidden_tokens: list[str] = []
+    if default_profile.repo.slug != fork_profile.repo.slug:
+        forbidden_tokens.append(default_profile.repo.slug)
+    if default_profile.repo.owner != fork_profile.repo.owner:
+        forbidden_tokens.append(f"github.com/{default_profile.repo.owner}/")
+        forbidden_tokens.append(f"githubusercontent.com/{default_profile.repo.owner}/")
+
+    for val in default_profile.policies.values():
+        if not val.isascii() and val not in fork_policy_values:
+            forbidden_tokens.append(val)
+
+    fork_apns = fork_profile.policy("apns")
+    saw_fork_apns = False
+    checked_files = 0
+
+    for p in sorted(dist_dir.rglob("*")):
+        if not p.is_file() or p.suffix == ".mrs":
+            continue
+        checked_files += 1
+        text = p.read_text(encoding="utf-8", errors="ignore")
+        rel = p.relative_to(dist_dir).as_posix()
+        if fork_apns in text:
+            saw_fork_apns = True
+        if "\ufe0f" in text:
+            errors.append(f"{rel} 残留隐形变体选择符 U+FE0F")
+        for tok in forbidden_tokens:
+            if tok in text:
+                errors.append(f"{rel} 残留默认个人标识 {tok!r}")
+
+    if checked_files == 0:
+        errors.append(f"{dist_dir} 内未找到任何可扫描的文本产物")
+    elif not saw_fork_apns:
+        errors.append(
+            f"{dist_dir} 产物中未检出 Fork 目标 APNs 策略标识 {fork_apns!r}"
+        )
+
+    return errors
+

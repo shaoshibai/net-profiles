@@ -21,7 +21,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from build_modules import ROOT, TOWER_INI_FILE  # noqa: E402
-from ir import parse_upstream_content  # noqa: E402
+from ir import IP_BASED_TYPES, RuleIR, parse_upstream_content_detailed  # noqa: E402
 from profile import DEFAULT_PROFILE_FILE  # noqa: E402
 from router_sim import DEFAULT_UPSTREAM_CACHE  # noqa: E402
 import test_routing  # noqa: E402
@@ -36,6 +36,8 @@ DEFAULT_RETRIES = 2
 DEFAULT_MAX_DROP_RATIO = 0.30
 DEFAULT_MAX_SPIKE_RATIO = 0.50
 DEFAULT_MIN_ABS_DELTA = 5
+DEFAULT_SMALL_SOURCE_THRESHOLD = 50
+DEFAULT_SMALL_MIN_ABS_DELTA = 10
 
 CONTAMINATION_SIGNATURES: tuple[str, ...] = (
     "<!doctype",
@@ -71,6 +73,7 @@ class UpstreamCheckResult:
     cache_file: str | None
     baseline_rules: int | None = None
     delta_ratio: float | None = None
+    unrecognized_lines: int = 0
     status: str = "OK"  # "OK" | "DRIFT" | "CRITICAL"
     reason: str = ""
 
@@ -111,11 +114,48 @@ def detect_contamination(raw_bytes: bytes) -> str | None:
 
     注意：避免对合法规则中的 `DOMAIN,cp4.cloudflare.com` 等域名条目误报，
     对 Cloudflare 挑战页采用 `<html`/`cf-`/`cloudflare ray id`/`just a moment` 等精准特征判定。
+    >512B 之后的截断 HTML / 乱码行由 parse_upstream_content_detailed 的全文件 unrecognized_lines == 0 严格拦截。
     """
     head = raw_bytes[:512].decode("utf-8", errors="ignore").lower()
     for sig in CONTAMINATION_SIGNATURES:
         if sig in head:
             return sig
+    return None
+
+
+def _audit_upstream_no_resolve(
+    url: str, label: str, rules: list[RuleIR]
+) -> str | None:
+    """对上游规则执行 E003_NO_RESOLVE 门禁：
+
+    - non_ip/* 与 geosite/* 源若夹带任何不带 no-resolve 的 IP/GEOIP/ASN 规则，立即熔断；
+    - ip/* 源必须包含 IP 规则且 100% 携带 no-resolve，漏任意 1 条立即熔断。
+    """
+    ip_rule_count = 0
+
+    def _walk(items: list[RuleIR] | tuple[RuleIR, ...]) -> str | None:
+        nonlocal ip_rule_count
+        for r in items:
+            if r.children:
+                err = _walk(r.children)
+                if err is not None:
+                    return err
+            if r.rule_type in IP_BASED_TYPES:
+                ip_rule_count += 1
+                if "no-resolve" not in r.options:
+                    return (
+                        f"E003_NO_RESOLVE: {r.rule_type.value},{r.value} missing no-resolve "
+                        f"at {label}:{r.loc.line}"
+                    )
+        return None
+
+    walk_err = _walk(rules)
+    if walk_err is not None:
+        return walk_err
+
+    is_ip_source = "/ip/" in url or label.startswith("ip/")
+    if is_ip_source and ip_rule_count == 0:
+        return f"ip/* source {label} contains 0 IP-CIDR/ASN/GEOIP rules"
     return None
 
 
@@ -126,7 +166,7 @@ def fetch_and_parse_one(
     timeout: int = DEFAULT_TIMEOUT,
     retries: int = DEFAULT_RETRIES,
 ) -> UpstreamCheckResult:
-    """抓取单个上游 URL，执行第 1 层（传输与 HTML 污染）检查并写入缓存。"""
+    """抓取单个上游 URL，执行第 1 层（传输、全文件污染与 no-resolve 语义）检查并写入缓存。"""
     label = short_label(url)
     url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
     cache_name = f"{url_hash}.txt"
@@ -220,10 +260,30 @@ def fetch_and_parse_one(
         )
 
     text = body.decode("utf-8", errors="replace")
-    parsed_rules, detected_fmt, valid_count = parse_upstream_content(
-        text, source_name=label
+    parsed_rules, detected_fmt, valid_count, unrecognized = (
+        parse_upstream_content_detailed(text, source_name=label)
     )
     body_sha = hashlib.sha256(body).hexdigest()
+
+    if unrecognized:
+        first_line, first_txt = unrecognized[0]
+        return UpstreamCheckResult(
+            url=url,
+            short_name=label,
+            http_status=http_status,
+            error=f"{len(unrecognized)} unrecognized line(s)",
+            fmt=detected_fmt,
+            valid_rules=valid_count,
+            parsed_ir_rules=len(parsed_rules),
+            sha256=body_sha,
+            cache_file=None,
+            unrecognized_lines=len(unrecognized),
+            status="CRITICAL",
+            reason=(
+                f"unrecognized/corrupted content ({len(unrecognized)} line(s), "
+                f"first at L{first_line}: {first_txt!r})"
+            ),
+        )
 
     if valid_count == 0:
         return UpstreamCheckResult(
@@ -240,6 +300,22 @@ def fetch_and_parse_one(
             reason="parsed 0 valid rules",
         )
 
+    no_resolve_err = _audit_upstream_no_resolve(url, label, parsed_rules)
+    if no_resolve_err is not None:
+        return UpstreamCheckResult(
+            url=url,
+            short_name=label,
+            http_status=http_status,
+            error="missing no-resolve",
+            fmt=detected_fmt,
+            valid_rules=valid_count,
+            parsed_ir_rules=len(parsed_rules),
+            sha256=body_sha,
+            cache_file=None,
+            status="CRITICAL",
+            reason=no_resolve_err,
+        )
+
     cache_path.write_bytes(body)
     return UpstreamCheckResult(
         url=url,
@@ -251,6 +327,7 @@ def fetch_and_parse_one(
         parsed_ir_rules=len(parsed_rules),
         sha256=body_sha,
         cache_file=cache_name,
+        unrecognized_lines=0,
         status="OK",
         reason="",
     )
@@ -260,7 +337,7 @@ def evaluate_against_baseline(
     results: list[UpstreamCheckResult],
     baseline_doc: dict[str, Any],
 ) -> None:
-    """第 2 层：对照 tests/upstream_baseline.json 执行最小行数与涨跌比例熔断。"""
+    """第 2 层：对照 tests/upstream_baseline.json 执行格式一致性、最小行数与涨跌比例熔断。"""
     sources = baseline_doc.get("sources", {})
     for res in results:
         if res.status == "CRITICAL":
@@ -271,11 +348,29 @@ def evaluate_against_baseline(
             res.reason = "URL missing from upstream_baseline.json (run --init-baseline to register)"
             continue
 
+        expected_fmt = base.get("format")
+        if expected_fmt and res.fmt != expected_fmt:
+            res.status = "CRITICAL"
+            res.reason = (
+                f"format mismatch: expected '{expected_fmt}', got '{res.fmt}'"
+            )
+            continue
+
+        if res.unrecognized_lines > 0:
+            res.status = "CRITICAL"
+            res.reason = f"unrecognized_lines={res.unrecognized_lines} > 0"
+            continue
+
         base_rules = int(base.get("valid_rules", 0))
         min_rules = int(base.get("min_rules", 1))
         max_drop = float(base.get("max_drop_ratio", DEFAULT_MAX_DROP_RATIO))
         max_spike = float(base.get("max_spike_ratio", DEFAULT_MAX_SPIKE_RATIO))
-        min_abs_delta = int(base.get("min_abs_delta", DEFAULT_MIN_ABS_DELTA))
+        default_min_delta = (
+            DEFAULT_SMALL_MIN_ABS_DELTA
+            if base_rules < DEFAULT_SMALL_SOURCE_THRESHOLD
+            else DEFAULT_MIN_ABS_DELTA
+        )
+        min_abs_delta = int(base.get("min_abs_delta", default_min_delta))
 
         res.baseline_rules = base_rules
         if base_rules > 0:
@@ -313,13 +408,18 @@ def write_baseline_file(
     sources: dict[str, dict[str, Any]] = {}
     for res in results:
         min_rules = max(1, int(res.valid_rules * 0.4))
+        min_abs_delta = (
+            DEFAULT_SMALL_MIN_ABS_DELTA
+            if res.valid_rules < DEFAULT_SMALL_SOURCE_THRESHOLD
+            else DEFAULT_MIN_ABS_DELTA
+        )
         sources[res.url] = {
             "short_name": res.short_name,
             "format": res.fmt,
             "valid_rules": res.valid_rules,
             "sha256": res.sha256,
             "min_rules": min_rules,
-            "min_abs_delta": DEFAULT_MIN_ABS_DELTA,
+            "min_abs_delta": min_abs_delta,
             "max_drop_ratio": DEFAULT_MAX_DROP_RATIO,
             "max_spike_ratio": DEFAULT_MAX_SPIKE_RATIO,
             "last_checked": now_utc,

@@ -857,10 +857,17 @@ _EXTENDED_CLASSICAL_TYPES: frozenset[str] = frozenset(
         "PROCESS-NAME-REGEX",
         "PROCESS-NAME-WILDCARD",
         "SRC-IP-CIDR",
+        "SRC-GEOIP",
+        "SRC-IP-ASN",
+        "SRC-IP-SUFFIX",
         "SRC-PORT",
         "IN-PORT",
         "IN-TYPE",
+        "IN-USER",
+        "IN-NAME",
         "IP-SUFFIX",
+        "RULE-SET",
+        "SUB-RULE",
         "UID",
         "DSCP",
     }
@@ -955,16 +962,6 @@ def _parse_single_upstream_entry(
                     "domain-set",
                 )
         elif "*" in entry_body or "?" in entry_body:
-            if entry_body.startswith("*.") and "*" not in entry_body[2:] and "?" not in entry_body[2:]:
-                return (
-                    RuleIR(
-                        rule_type=RuleType.DOMAIN_WILDCARD,
-                        value=normalize_domain(entry_body),
-                        policy=policy,
-                        loc=loc,
-                    ),
-                    "domain-set",
-                )
             return (
                 RuleIR(
                     rule_type=RuleType.DOMAIN_WILDCARD,
@@ -990,19 +987,18 @@ def _parse_single_upstream_entry(
     return None, None
 
 
-def parse_upstream_content(
+def parse_upstream_content_detailed(
     text: str,
     *,
     source_name: str,
     policy: str | None = None,
     tier: int = 0,
     default_ip_options: tuple[str, ...] = (),
-) -> tuple[list[RuleIR], str, int]:
-    """自动识别并解析 4 种外部上游规则集格式（Classical / YAML payload / Domain-set / 纯 IP-CIDR）。
+) -> tuple[list[RuleIR], str, int, list[tuple[int, str]]]:
+    """解析外部上游规则集并返回 `(rules, detected_format, total_valid_rules, unrecognized_lines)`。
 
-    返回 `(rules, detected_format, total_valid_rules)`：
-      - 忠实保留上游 Classical 中是否携带 `no-resolve`，绝不私自补齐，以便在线回归暴露真实 DNS 泄漏；
-      - `total_valid_rules` 包含全部合法有效规则行（含离线模拟器忽略的扩展 classical 类型）。
+    - 全文件扫描所有非空非注释行，记录任何无法解析的脏行/截断 HTML 行 `(lineno, snippet)`；
+    - 忠实保留上游 Classical 中是否携带 `no-resolve`，以便巡检器与在线回归捕获真实 DNS 泄漏。
     """
     raw_lines = text.splitlines()
     first_active = ""
@@ -1015,16 +1011,18 @@ def parse_upstream_content(
     rules: list[RuleIR] = []
     valid_count = 0
     kinds_seen: set[str] = set()
+    unrecognized: list[tuple[int, str]] = []
 
     # 尝试识别 Clash YAML payload: 格式
     if first_active.startswith("payload:"):
         try:
             doc = yaml.safe_load(text)
-        except yaml.YAMLError:
-            doc = None
+        except yaml.YAMLError as exc:
+            return [], "unknown", 0, [(1, f"invalid yaml payload: {exc}")]
         if isinstance(doc, dict) and isinstance(doc.get("payload"), list):
             for idx, item in enumerate(doc["payload"], 1):
                 if not isinstance(item, str):
+                    unrecognized.append((idx, repr(item)[:120]))
                     continue
                 loc = SourceLoc(
                     file=source_name, line=idx, module="upstream-online", tier=tier
@@ -1038,9 +1036,11 @@ def parse_upstream_content(
                 if kind is not None:
                     valid_count += 1
                     kinds_seen.add("classical" if kind == "classical-extended" else kind)
+                else:
+                    unrecognized.append((idx, item[:120]))
                 if rule is not None:
                     rules.append(rule)
-            return rules, "yaml-payload", valid_count
+            return rules, "yaml-payload", valid_count, unrecognized
 
     # 逐行解析 Classical / Domain-set / 纯 IP-CIDR
     for lineno, raw in enumerate(raw_lines, 1):
@@ -1059,6 +1059,8 @@ def parse_upstream_content(
         if kind is not None:
             valid_count += 1
             kinds_seen.add("classical" if kind == "classical-extended" else kind)
+        else:
+            unrecognized.append((lineno, s[:120]))
         if rule is not None:
             rules.append(rule)
 
@@ -1069,5 +1071,24 @@ def parse_upstream_content(
     else:
         detected_format = "mixed"
 
+    return rules, detected_format, valid_count, unrecognized
+
+
+def parse_upstream_content(
+    text: str,
+    *,
+    source_name: str,
+    policy: str | None = None,
+    tier: int = 0,
+    default_ip_options: tuple[str, ...] = (),
+) -> tuple[list[RuleIR], str, int]:
+    """兼容接口：返回 `(rules, detected_format, total_valid_rules)`。"""
+    rules, detected_format, valid_count, _ = parse_upstream_content_detailed(
+        text,
+        source_name=source_name,
+        policy=policy,
+        tier=tier,
+        default_ip_options=default_ip_options,
+    )
     return rules, detected_format, valid_count
 
