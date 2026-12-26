@@ -386,5 +386,450 @@ class Batch2SecurityBaseRoutingTemplateTests(unittest.TestCase):
                 )
 
 
+class Batch3And4UpstreamPoisoningTests(unittest.TestCase):
+    """Batch 3 & 4 (Items 11 & 14): 上游三合一投毒熔断与小规模源阈值测试。"""
+
+    def _serve_once(self, payload: bytes) -> tuple[str, "threading.Thread", "object"]:
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+        httpd = HTTPServer(("127.0.0.1", 0), _Handler)
+        port = httpd.server_address[1]
+        t = threading.Thread(target=httpd.handle_request, daemon=True)
+        t.start()
+        return f"http://127.0.0.1:{port}", t, httpd
+
+    def test_upstream_poisoning_beyond_512b_html_format_swap_and_missing_no_resolve(self) -> None:
+        from check_upstream import (
+            evaluate_against_baseline,
+            fetch_and_parse_one,
+            write_baseline_file,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            cache_dir.mkdir()
+
+            # 1. >512B 合法注释 + 规则后半段夹带 <html>502</html> 截断污染 -> 必须触发 CRITICAL
+            long_header = ("# " + ("valid-upstream-header-padding-" * 25) + "\n").encode(
+                "utf-8"
+            )
+            self.assertGreater(len(long_header), 600)
+            mid_html_payload = (
+                long_header
+                + b"DOMAIN-SUFFIX,example1.com\nDOMAIN-SUFFIX,example2.com\n<html>502 Bad Gateway</html>\n"
+            )
+            base_url, t1, s1 = self._serve_once(mid_html_payload)
+            try:
+                res_html = fetch_and_parse_one(
+                    f"{base_url}/Clash/non_ip/cdn.txt", cache_dir, retries=0
+                )
+            finally:
+                t1.join(timeout=2)
+                s1.server_close()
+            self.assertEqual(
+                res_html.status,
+                "CRITICAL",
+                f">512B 后半段 HTML 污染未被拦截: {res_html}",
+            )
+
+            # 2. classical -> domain-set 格式静默偷换（条数完全不变） -> 必须触发 CRITICAL
+            domain_set_payload = "\n".join(
+                f".dom{i}.netflix-test.com" for i in range(28)
+            ).encode("utf-8")
+            base_url2, t2, s2 = self._serve_once(domain_set_payload)
+            swap_url = f"{base_url2}/classical/netflix.list"
+            try:
+                res_swap = fetch_and_parse_one(swap_url, cache_dir, retries=0)
+            finally:
+                t2.join(timeout=2)
+                s2.server_close()
+            self.assertEqual(res_swap.fmt, "domain-set")
+            evaluate_against_baseline(
+                [res_swap],
+                {
+                    "sources": {
+                        swap_url: {
+                            "short_name": "classical/netflix.list",
+                            "format": "classical",
+                            "valid_rules": 28,
+                            "min_rules": 11,
+                            "min_abs_delta": 10,
+                            "max_drop_ratio": 0.30,
+                            "max_spike_ratio": 0.50,
+                        }
+                    }
+                },
+            )
+            self.assertEqual(res_swap.status, "CRITICAL")
+            self.assertIn("format", res_swap.reason.lower())
+
+            # 3. ip/telegram.txt 漏 1 条 no-resolve -> 必须触发 CRITICAL
+            ip_leak_payload = (
+                "IP-CIDR,91.108.4.0/22,no-resolve\n"
+                "IP-CIDR,91.108.8.0/22\n"
+                "IP-CIDR,149.154.160.0/20,no-resolve\n"
+            ).encode("utf-8")
+            base_url3, t3, s3 = self._serve_once(ip_leak_payload)
+            try:
+                res_ip = fetch_and_parse_one(
+                    f"{base_url3}/Clash/ip/telegram.txt", cache_dir, retries=0
+                )
+            finally:
+                t3.join(timeout=2)
+                s3.server_close()
+            self.assertEqual(res_ip.status, "CRITICAL")
+            self.assertIn("no-resolve", res_ip.reason)
+
+            # 4. non_ip/* 混入不带 no-resolve 的 IP 规则 -> 必须触发 CRITICAL
+            non_ip_leak_payload = (
+                "DOMAIN-SUFFIX,cdnjs.cloudflare.com\n"
+                "IP-CIDR,198.51.100.0/24\n"
+            ).encode("utf-8")
+            base_url4, t4, s4 = self._serve_once(non_ip_leak_payload)
+            try:
+                res_non_ip = fetch_and_parse_one(
+                    f"{base_url4}/Clash/non_ip/cdn.txt", cache_dir, retries=0
+                )
+            finally:
+                t4.join(timeout=2)
+                s4.server_close()
+            self.assertEqual(res_non_ip.status, "CRITICAL")
+            self.assertIn("no-resolve", res_non_ip.reason)
+
+            # 5. 小规模源 (<50 条，如 onedrive.list 19 -> 11) 不误熔断，跌破 min_rules 仍 CRITICAL
+            from check_upstream import UpstreamCheckResult
+
+            small_init = UpstreamCheckResult(
+                url="https://example.invalid/classical/onedrive.list",
+                short_name="classical/onedrive.list",
+                http_status=200,
+                error=None,
+                fmt="classical",
+                valid_rules=19,
+                parsed_ir_rules=19,
+                sha256="a" * 64,
+                cache_file="x.txt",
+            )
+            base_file = Path(tmp) / "baseline.json"
+            write_baseline_file([small_init], base_file)
+            base_doc = yaml.safe_load(base_file.read_text(encoding="utf-8"))
+
+            small_cur = UpstreamCheckResult(
+                url="https://example.invalid/classical/onedrive.list",
+                short_name="classical/onedrive.list",
+                http_status=200,
+                error=None,
+                fmt="classical",
+                valid_rules=11,
+                parsed_ir_rules=11,
+                sha256="b" * 64,
+                cache_file="x.txt",
+            )
+            evaluate_against_baseline([small_cur], base_doc)
+            self.assertEqual(small_cur.status, "OK")
+
+            small_crit = UpstreamCheckResult(
+                url="https://example.invalid/classical/onedrive.list",
+                short_name="classical/onedrive.list",
+                http_status=200,
+                error=None,
+                fmt="classical",
+                valid_rules=2,
+                parsed_ir_rules=2,
+                sha256="c" * 64,
+                cache_file="x.txt",
+            )
+            evaluate_against_baseline([small_crit], base_doc)
+            self.assertEqual(small_crit.status, "CRITICAL")
+
+
+class Batch3And4ProfileInjectionAndCIPipelineTests(unittest.TestCase):
+    """Batch 3 & 4 (Items 12 & 13): 畸形/特殊字符 profile.yaml 注入、动态冒烟配置、Fork 扫描与 CI 门禁审计。"""
+
+    def test_special_char_profile_injection_yaml_js_smoke_and_fork_scan(self) -> None:
+        import json
+        import shutil
+        import subprocess
+        import build_modules
+        from build_modules import render_mihomo_smoke_config
+        from profile import load_profile, verify_fork_isolation
+
+        base_prof_doc = yaml.safe_load(
+            (ROOT / "profile.yaml").read_text(encoding="utf-8")
+        )
+        # 注入测试：desc 含 `: ` 与换行注入、policies.apns 含 `$` / `&` / `"`、repo.name 为 "rules"
+        malicious_desc = "弱网底座: evil_map: true\ninjected_top_key: [1, 2, 3]"
+        tricky_apns = 'APNs"$&guard'
+        base_prof_doc["repo"]["name"] = "rules"
+        base_prof_doc["policies"]["apns"] = tricky_apns
+        base_prof_doc["modules"]["security"]["desc"] = malicious_desc
+        for c_key in list(base_prof_doc["modules"]["security"].get("overrides", {})):
+            base_prof_doc["modules"]["security"]["overrides"][c_key]["desc"] = (
+                malicious_desc
+            )
+        base_prof_doc["modules"]["apns"]["desc"] = malicious_desc
+        for c_key in list(base_prof_doc["modules"]["apns"].get("overrides", {})):
+            base_prof_doc["modules"]["apns"]["overrides"][c_key]["desc"] = (
+                malicious_desc
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            inj_prof_file = tmp_path / "injected_profile.yaml"
+            inj_prof_file.write_text(
+                yaml.safe_dump(base_prof_doc, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+            inj_dist = tmp_path / "inj-dist"
+            ec = build_modules.main(
+                [
+                    "--profile",
+                    str(inj_prof_file),
+                    "--dist-dir",
+                    str(inj_dist),
+                    "--release-ref",
+                    "release",
+                    "--strict",
+                ]
+            )
+            self.assertEqual(ec, 0)
+
+            # 1. YAML safe_load 100% 通过且无顶层键注入逃逸
+            for rel_yaml in (
+                "modules/egern/security-base.yaml",
+                "modules/egern/apns-guard.yaml",
+                "modules/stash/security-base.stoverride",
+                "modules/stash/apns-guard.stoverride",
+                "modules/mihomo/security-override.yaml",
+                "modules/mihomo/apns-guard.yaml",
+            ):
+                doc = yaml.safe_load((inj_dist / rel_yaml).read_text(encoding="utf-8"))
+                self.assertIsInstance(doc, dict)
+                self.assertNotIn("injected_top_key", doc, f"{rel_yaml} 发生换行注入逃逸")
+
+            egern_apns = yaml.safe_load(
+                (inj_dist / "modules/egern/apns-guard.yaml").read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                egern_apns["compat_arguments"]["APNS_POLICY"], tricky_apns
+            )
+
+            # 2. JS 语法检查 (node --check) 与 VM 运行验证 $& 不腐化策略名
+            js_file = inj_dist / "modules/mihomo/desktop-override.js"
+            node_bin = shutil.which("node")
+            self.assertIsNotNone(node_bin, "测试环境需提供 node")
+            chk = subprocess.run(
+                [node_bin, "--check", str(js_file)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            )
+            self.assertEqual(chk.returncode, 0, f"node --check 失败: {chk.stderr}")
+
+            vm_out = subprocess.check_output(
+                [
+                    node_bin,
+                    "-e",
+                    (
+                        'const fs=require("fs"),vm=require("vm");'
+                        "const ctx={};vm.createContext(ctx);"
+                        f"vm.runInContext(fs.readFileSync({json.dumps(str(js_file))},'utf8'),ctx);"
+                        "const out=ctx.main({'proxy-groups':[],rules:['MATCH,DIRECT']});"
+                        "console.log(JSON.stringify(out.rules));"
+                    ),
+                ],
+                text=True,
+                encoding="utf-8",
+            )
+            emitted_rules = json.loads(vm_out)
+            self.assertIn(f"DOMAIN-SUFFIX,push.apple.com,{tricky_apns}", emitted_rules)
+
+            # 3. 动态生成 mihomo_smoke_config 并验证 YAML 合法性与策略组精确对齐
+            inj_profile, _ = load_profile(inj_prof_file, raise_on_error=True)
+            assert inj_profile is not None
+            smoke_yaml = render_mihomo_smoke_config(inj_profile)
+            smoke_doc = yaml.safe_load(smoke_yaml)
+            group_names = {g["name"] for g in smoke_doc["proxy-groups"]}
+            self.assertIn(tricky_apns, group_names)
+
+            fork_profile, _ = load_profile(
+                ROOT / "tests/fixtures/fork_profile.yaml", raise_on_error=True
+            )
+            assert fork_profile is not None
+            fork_smoke_doc = yaml.safe_load(render_mihomo_smoke_config(fork_profile))
+            fork_group_names = {g["name"] for g in fork_smoke_doc["proxy-groups"]}
+            # BUILT-IN DIRECT 绝不能被重复定义为 proxy-group 名称
+            self.assertNotIn("DIRECT", fork_group_names)
+            self.assertIn("APNS", fork_group_names)
+
+            # 4. Fork 扫描：当默认 profile 的 repo.name 为 "rules" 时，扫描 fork 产物必须 0 误报通过
+            fork_dist = tmp_path / "fork-dist"
+            ec_fork = build_modules.main(
+                [
+                    "--profile",
+                    str(ROOT / "tests/fixtures/fork_profile.yaml"),
+                    "--dist-dir",
+                    str(fork_dist),
+                    "--release-ref",
+                    "release",
+                    "--strict",
+                ]
+            )
+            self.assertEqual(ec_fork, 0)
+            leaks = verify_fork_isolation(fork_dist, inj_profile, fork_profile)
+            self.assertEqual(leaks, [], f"repo.name='rules' 触发误报: {leaks}")
+
+            # 反向确认：若真泄漏了默认仓库 slug，扫描器必须精准检出
+            (fork_dist / "subconverter/tower-main.ini").write_text(
+                (fork_dist / "subconverter/tower-main.ini").read_text(encoding="utf-8")
+                + f"\n; leaked https://raw.githubusercontent.com/{inj_profile.repo.slug}/main/x.list\n",
+                encoding="utf-8",
+            )
+            real_leaks = verify_fork_isolation(fork_dist, inj_profile, fork_profile)
+            self.assertTrue(len(real_leaks) > 0, "真实仓库 slug 泄漏未被检出")
+
+    def test_github_workflows_ci_deadlock_token_pinning_and_issue_fallback(self) -> None:
+        build_wf_text = (ROOT / ".github/workflows/build-modules.yml").read_text(
+            encoding="utf-8"
+        )
+        watch_wf_text = (ROOT / ".github/workflows/upstream-watch.yml").read_text(
+            encoding="utf-8"
+        )
+        build_wf = yaml.safe_load(build_wf_text)
+        watch_wf = yaml.safe_load(watch_wf_text)
+        self.assertIsInstance(build_wf, dict)
+        self.assertIsInstance(watch_wf, dict)
+
+        jobs = build_wf["jobs"]
+        # 1. publish-release 必须严格串行依赖 gate-and-build 与 sync-main-compat
+        pub_needs = jobs["publish-release"]["needs"]
+        if isinstance(pub_needs, str):
+            pub_needs = [pub_needs]
+        self.assertEqual(set(pub_needs), {"gate-and-build", "sync-main-compat"})
+
+        # 2. sync-main-compat 必须同时同步 build_modules.py 与 render_readme.py --write
+        sync_scripts = "\n".join(
+            s.get("run", "") for s in jobs["sync-main-compat"]["steps"]
+        )
+        self.assertIn("scripts/build_modules.py", sync_scripts)
+        self.assertIn("scripts/render_readme.py", sync_scripts)
+        self.assertIn("--write", sync_scripts)
+
+        # 3. 禁止将 GH_TOKEN 明文拼入 git remote URL，且锁定 Mihomo 版本 + sha256sum 校验
+        self.assertNotIn("x-access-token:${GH_TOKEN}@", build_wf_text)
+        self.assertIn("extraheader", build_wf_text)
+        self.assertNotIn("releases/latest", build_wf_text)
+        self.assertIn("sha256sum -c", build_wf_text)
+
+        # 4. upstream-watch.yml 兼容禁用 Issues 并使用 printf + --body-file 修复字面量 \n\n
+        self.assertNotIn("--body ", watch_wf_text)
+        self.assertIn("--body-file recovery_body.md", watch_wf_text)
+        self.assertIn("printf ", watch_wf_text)
+        self.assertIn("ISSUES_AVAILABLE", watch_wf_text)
+
+    def test_end_to_end_check_upstream_cli_exit_code_and_disk_artifacts(self) -> None:
+        import hashlib
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+        import check_upstream
+
+        # 1. 端到端 CLI 验证：check_upstream.main 遇到投毒必须返回非 0，且绝不篡改 baseline 文件
+        poison_body = (
+            ("# " + ("padding-comment-" * 40) + "\n").encode("utf-8")
+            + b"DOMAIN-SUFFIX,ok.example.com\n<html>502</html>\n"
+        )
+
+        class _H(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(poison_body)))
+                self.end_headers()
+                self.wfile.write(poison_body)
+
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+        httpd = HTTPServer(("127.0.0.1", 0), _H)
+        port = httpd.server_address[1]
+        mock_url = f"http://127.0.0.1:{port}/Clash/non_ip/mock.txt"
+        t = threading.Thread(target=httpd.handle_request, daemon=True)
+        t.start()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            ini_f = tmp_p / "mock.ini"
+            ini_f.write_text(f"[custom]\nruleset=PROXY,{mock_url}\n", encoding="utf-8")
+            base_f = tmp_p / "base.json"
+            base_content = (
+                '{"schema_version":1,"sources":{"'
+                + mock_url
+                + '":{"short_name":"non_ip/mock.txt","format":"classical","valid_rules":10,"min_rules":3,"min_abs_delta":10}}}\n'
+            )
+            base_f.write_text(base_content, encoding="utf-8")
+            sha_before = hashlib.sha256(base_f.read_bytes()).hexdigest()
+
+            try:
+                ec = check_upstream.main(
+                    [
+                        "--ini",
+                        str(ini_f),
+                        "--cache-dir",
+                        str(tmp_p / "cache"),
+                        "--baseline",
+                        str(base_f),
+                    ]
+                )
+            finally:
+                t.join(timeout=2)
+                httpd.server_close()
+
+            self.assertNotEqual(ec, 0)
+            self.assertEqual(
+                hashlib.sha256(base_f.read_bytes()).hexdigest(),
+                sha_before,
+                "check_upstream 异常时不应覆写 baseline.json",
+            )
+
+        # 2. 磁盘已生成全端安全底座产物一致性断言（Item 15）
+        stash_disk = (ROOT / "modules/stash/security-base.stoverride").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("default-nameserver: #!replace", stash_disk)
+        self.assertIn("nameserver: #!replace", stash_disk)
+        stash_doc = yaml.safe_load(stash_disk)
+        self.assertIs(stash_doc["dns"]["follow-rule"], True)
+        self.assertIn("+.cmbchina.com", stash_doc["dns"]["fake-ip-filter"])
+
+        mihomo_doc = yaml.safe_load(
+            (ROOT / "modules/mihomo/security-override.yaml").read_text(encoding="utf-8")
+        )
+        self.assertIn("+.cmbchina.com", mihomo_doc["dns"]["fake-ip-filter"])
+
+        egern_doc = yaml.safe_load(
+            (ROOT / "modules/egern/security-base.yaml").read_text(encoding="utf-8")
+        )
+        self.assertIn(
+            "connectivitycheck.gstatic.com", egern_doc["bypass_tunnel_proxy"]
+        )
+        self.assertTrue(
+            any(
+                e.get("domain_suffix", {}).get("match") == "cmbchina.com"
+                for e in egern_doc["dns"]["forward"]
+            )
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
