@@ -456,3 +456,79 @@ cases:
         max_tier: 1
         dns_resolved: false
         matched_type: "PROCESS-NAME"
+
+  # ==================== 审计补测：Captive Portal / 跨层截胡 / IPv6 双栈 / 纯 IP QUIC 防误杀 ====================
+  - name: "tier2_captive_portal_android_gstatic_direct"
+    probe:
+      host: "connectivitycheck.gstatic.com"
+      dst_port: 80
+    expect:
+      policy: "@direct"
+      max_tier: 2
+      dns_resolved: false
+
+  - name: "tier3_ai_copilot_github_domain"
+    probe:
+      host: "copilot.github.com"
+      dst_port: 443
+    expect:
+      policy: "@ai"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_cdn_azureedge_not_shadowed_by_microsoft"
+    probe:
+      host: "cdn-assets.azureedge.net"
+      dst_port: 443
+    expect:
+      policy: "@proxy"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_speedtest_fast_com_not_shadowed_by_netflix"
+    probe:
+      host: "www.fast.com"
+      dst_port: 443
+    expect:
+      policy: "@speedtest"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier5_private_ipv6_ula_fd00_direct"
+    probe:
+      dst_ip: "fd00::1"
+      dst_port: 443
+    expect:
+      policy: "@direct"
+      tier: 5
+      dns_resolved: false
+
+  - name: "tier5_private_ipv6_link_local_fe80_direct"
+    probe:
+      dst_ip: "fe80::1"
+      dst_port: 80
+    expect:
+      policy: "@direct"
+      tier: 5
+      dns_resolved: false
+
+  - name: "cross_client_pure_ip_domestic_udp_443_not_blocked"
+    probe:
+      dst_ip: "114.114.114.114"
+      dst_port: 443
+      protocol: "udp"
+    expect:
+      policy: "@direct"
+      tier: 5
+      dns_resolved: false
+
+  - name: "cross_client_pure_ip_lan_ipv6_udp_443_not_blocked"
+    probe:
+      dst_ip: "fd00::1"
+      dst_port: 443
+      protocol: "udp"
+    expect:
+      policy: "@direct"
+      tier: 5
+      dns_resolved: false
+

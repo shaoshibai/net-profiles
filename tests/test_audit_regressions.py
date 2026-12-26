@@ -229,5 +229,162 @@ class Batch1ParserDialectValidatorTests(unittest.TestCase):
         self.assertIn("## 四、", readme_text)
 
 
+class Batch2SecurityBaseRoutingTemplateTests(unittest.TestCase):
+    """Batch 2: Stash/Egern/Mihomo 安全底座、Captive/IPv6、机器锚点、隐形字符与 YAML/JS 转义。"""
+
+    def test_stash_base_dns_follow_rule_proxy_nameserver_and_replace_directives(self) -> None:
+        from build_modules import build_stash, compile_pipeline
+
+        res = compile_pipeline()
+        stash_text = build_stash(
+            res["cfg"], res["lowered"]["stash"]["quic"], res["profile"]
+        )
+        self.assertIn("default-nameserver: #!replace", stash_text)
+        self.assertIn("nameserver: #!replace", stash_text)
+
+        doc = yaml.safe_load(stash_text)
+        self.assertIs(doc["dns"]["follow-rule"], True)
+        self.assertEqual(
+            doc["dns"]["proxy-server-nameserver"], res["cfg"]["dns"]["cn_doh"]
+        )
+        self.assertIn("+.cmbchina.com", doc["dns"]["fake-ip-filter"])
+        self.assertNotIn("*.cmbchina.com", doc["dns"]["fake-ip-filter"])
+
+    def test_mihomo_fake_ip_filter_and_egern_dns_forward_and_captive_sync(self) -> None:
+        from build_modules import (
+            build_egern,
+            build_mihomo_dns_dict,
+            build_mrs_rule_sets,
+            compile_pipeline,
+        )
+        from dialects import bucket_rules_for_mrs
+
+        res = compile_pipeline()
+        mihomo_dns = build_mihomo_dns_dict(res["cfg"])
+        self.assertIn("+.cmbchina.com", mihomo_dns["fake-ip-filter"])
+        self.assertIn("+.gov.cn", mihomo_dns["fake-ip-filter"])
+        self.assertIn("time.*.com", mihomo_dns["fake-ip-filter"])
+        self.assertNotIn("*.cmbchina.com", mihomo_dns["fake-ip-filter"])
+
+        egern_doc = yaml.safe_load(build_egern(res["cfg"], res["profile"]))
+        self.assertIn("captive.apple.com", egern_doc["bypass_tunnel_proxy"])
+        self.assertIn(
+            "connectivitycheck.gstatic.com", egern_doc["bypass_tunnel_proxy"]
+        )
+
+        fwd_entries = egern_doc["dns"]["forward"]
+        suffix_matches = {
+            e["domain_suffix"]["match"]
+            for e in fwd_entries
+            if "domain_suffix" in e
+        }
+        wildcard_matches = {
+            e["domain_wildcard"]["match"]
+            for e in fwd_entries
+            if "domain_wildcard" in e
+        }
+        self.assertIn("cmbchina.com", suffix_matches)
+        self.assertIn("push.apple.com", suffix_matches)
+        self.assertNotIn("*.cmbchina.com", wildcard_matches)
+        self.assertIn("time.*.com", wildcard_matches)
+
+        mrs_sets = build_mrs_rule_sets(res)
+        sec_buckets = bucket_rules_for_mrs(mrs_sets["security-direct"])
+        self.assertIn("captive.apple.com", sec_buckets.domain)
+        self.assertIn("connectivitycheck.gstatic.com", sec_buckets.domain)
+        self.assertIn("fc00::/7", sec_buckets.ipcidr)
+        self.assertIn("fe80::/10", sec_buckets.ipcidr)
+
+    def test_template_machine_tier_anchors_and_zero_fe0f_and_default_group_order(self) -> None:
+        import re as _re
+        from build_modules import (
+            compile_pipeline,
+            parse_tower_ini_text_inline_ir,
+            render_synced_tower_ini,
+        )
+
+        tmpl_text = (ROOT / "subconverter" / "tower-main.ini.tmpl").read_text(
+            encoding="utf-8"
+        )
+        for t in range(6):
+            self.assertIn(f"@tier:{t}", tmpl_text)
+
+        # 确认默认 AI 服务与核心账号组开箱不锁死自建 REJECT 首位，金融支付保留自建首位硬隔离
+        self.assertIn(
+            "custom_proxy_group=${policy.finance}`select`[]${policy.private_node}`",
+            tmpl_text,
+        )
+        self.assertIn(
+            "custom_proxy_group=${policy.core_account}`select`[]${policy.proxy}`[]${policy.private_node}`",
+            tmpl_text,
+        )
+        self.assertIn(
+            "custom_proxy_group=${policy.ai}`select`[]${policy.region_us}`[]${policy.private_node}`",
+            tmpl_text,
+        )
+
+        # 确认去除全部中文标题仅保留 @tier:N 后，规则层级与 extra_proxy 注入位置 100% 不变
+        res = compile_pipeline()
+        english_only = _re.sub(
+            r"^;\s*=+.*(@tier:\d+).*$",
+            r"; ==== \1 English Header ====",
+            res["rendered_tower_base"],
+            flags=_re.MULTILINE,
+        )
+        ir_orig, _ = parse_tower_ini_text_inline_ir(
+            res["rendered_tower_base"],
+            source_label="orig",
+            apns_rules=res["apns_pure_ir"],
+            synced_direct_rules=res["synced_direct_ir"],
+        )
+        ir_eng, _ = parse_tower_ini_text_inline_ir(
+            english_only,
+            source_label="eng",
+            apns_rules=res["apns_pure_ir"],
+            synced_direct_rules=res["synced_direct_ir"],
+        )
+        self.assertEqual(
+            [(r.rule_type, r.value, r.loc.tier) for r in ir_orig],
+            [(r.rule_type, r.value, r.loc.tier) for r in ir_eng],
+        )
+
+        # 确认额外代理扩展在纯英文 @tier:4 模板下依然注入在 @tier:4 之前而非文件末尾
+        extra_probe = parse_rule_line(
+            "DOMAIN,ext-probe.example.com,PROXY",
+            loc=SourceLoc("ext.list", 1, "ext", 3),
+            has_policy=True,
+        )
+        from dialects import lower_rules_for_client
+
+        l_ext, _ = lower_rules_for_client([extra_probe], "subconverter")
+        synced_eng = render_synced_tower_ini(
+            english_only,
+            res["lowered"]["subconverter"]["apns"],
+            res["lowered"]["subconverter"]["synced_direct"],
+            l_ext,
+        )
+        self.assertLess(
+            synced_eng.index("ext-probe.example.com"),
+            synced_eng.index("@tier:4"),
+        )
+
+        # 确认死字段 apns_policy_name 已删除，且全仓配置与产物零 U+FE0F
+        sec_text = (ROOT / "source" / "security-source.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("apns_policy_name", sec_text)
+
+        for check_path in [
+            ROOT / "profile.yaml",
+            ROOT / "README.md",
+            ROOT / "subconverter" / "tower-main.ini",
+            *sorted((ROOT / "modules").rglob("*")),
+        ]:
+            if check_path.is_file():
+                self.assertNotIn(
+                    "\ufe0f",
+                    check_path.read_text(encoding="utf-8"),
+                    f"{check_path} 仍残留 U+FE0F 变体选择符",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

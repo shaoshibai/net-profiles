@@ -398,9 +398,13 @@ def _parse_rule_body(
         if has_policy:
             if len(parts) < 2 or not parts[1]:
                 raise ValueError(f"{raw_type} 规则缺少策略名: {body}")
-            policy = parts[1].strip()
+            policy = _strip_outer_quotes(parts[1].strip())
         else:
-            policy = parts[1].strip() if len(parts) >= 2 and parts[1] else default_policy
+            policy = (
+                _strip_outer_quotes(parts[1].strip())
+                if len(parts) >= 2 and parts[1]
+                else default_policy
+            )
         return RuleIR(
             rule_type=RuleType.FINAL,
             value="",
@@ -442,7 +446,7 @@ def _parse_rule_body(
         if has_policy:
             if len(parts) < 3 or not parts[2]:
                 raise ValueError(f"逻辑规则 {raw_type} 缺少策略名: {body}")
-            policy = parts[2].strip()
+            policy = _strip_outer_quotes(parts[2].strip())
             raw_options = [p.strip().lower() for p in parts[3:] if p.strip()]
         else:
             raw_options = [p.strip().lower() for p in parts[2:] if p.strip()]

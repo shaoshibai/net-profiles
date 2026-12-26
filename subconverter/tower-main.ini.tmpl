@@ -2,7 +2,7 @@
 ; 节点命名要求：自建/独享节点备注请包含「自建」「独享」「Private」或「MyVPS」；专用 APNs 低抖动纯 TCP 主稳节点可附加「APNs」或「Push」关键字
 
 [custom]
-; ==================== 前置基础：本地域名、DNS 上游与规则源自举 ====================
+; ==================== @tier:0 前置基础：本地域名、DNS 上游与规则源自举 ====================
 
 ; 0. 本地域名、DNS 上游 IP 与规则源域名自举（防 DNS 循环依赖与规则拉取超时）
 ruleset=${policy.direct},[]DOMAIN-SUFFIX,lan
@@ -21,7 +21,7 @@ ruleset=${policy.proxy},[]IP-CIDR,8.8.8.8/32,no-resolve
 ruleset=${policy.proxy},[]DOMAIN,raw.githubusercontent.com
 ruleset=${policy.proxy},[]DOMAIN-SUFFIX,ruleset.skk.moe
 
-; ==================== 第 1 级（置顶）：APNs 推送独立接管 ====================
+; ==================== @tier:1 第 1 级（置顶）：APNs 推送独立接管 ====================
 
 ; 1. Apple APNs 纯规则源自动同步（单一真源：rules/apns.list；IP 条目均带 no-resolve，零提前 DNS 解析）
 ; 注：17.0.0.0/8 + 5223 纯 IP 补漏因各端端口关键字方言差异（DEST-PORT vs DST-PORT），统一由各端原生 apns-guard 模块注入；严禁纳入 443 端口
@@ -35,9 +35,9 @@ ruleset=${policy.apns},[]IP-CIDR,17.249.0.0/16,no-resolve
 ruleset=${policy.apns},[]IP-CIDR,17.252.0.0/16,no-resolve
 ; >>> AUTO-SYNC:APNS:END <<<
 
-; ==================== 第 2 级：常规苹果国内 / 直连规则与国内高敏直连 ====================
+; ==================== @tier:2 第 2 级：常规苹果国内 / 直连规则与国内高敏直连 ====================
 
-; 2. 国内主流银行、政务、12306、运营商一键登录、国内 AI/网盘防误伤与 Apple 联网探测直连
+; 2. 国内主流银行、政务、12306、运营商一键登录、Captive 认证探测与国内 AI/网盘防误伤直连
 ; >>> AUTO-SYNC:BANK-AND-CARRIER:START <<<
 ruleset=${policy.direct},[]DOMAIN-SUFFIX,ccb.com
 ruleset=${policy.direct},[]DOMAIN-SUFFIX,abcchina.com
@@ -57,6 +57,8 @@ ruleset=${policy.direct},[]DOMAIN-SUFFIX,gov.cn
 ruleset=${policy.direct},[]DOMAIN-SUFFIX,cmpassport.com
 ruleset=${policy.direct},[]DOMAIN-SUFFIX,id6.me
 ruleset=${policy.direct},[]DOMAIN-SUFFIX,wostore.cn
+ruleset=${policy.direct},[]DOMAIN,captive.apple.com
+ruleset=${policy.direct},[]DOMAIN,connectivitycheck.gstatic.com
 ruleset=${policy.direct},[]DOMAIN-SUFFIX,deepseek.com
 ruleset=${policy.direct},[]DOMAIN-SUFFIX,doubao.com
 ruleset=${policy.direct},[]DOMAIN-SUFFIX,coze.cn
@@ -107,14 +109,13 @@ ruleset=${policy.direct},[]DOMAIN-SUFFIX,bytedance.com
 ruleset=${policy.direct},[]DOMAIN-SUFFIX,qishui.com
 ruleset=${policy.direct},[]DOMAIN-SUFFIX,ndcpp.com
 ; >>> AUTO-SYNC:BANK-AND-CARRIER:END <<<
-ruleset=${policy.direct},[]DOMAIN,captive.apple.com
 
 ; 3. 苹果 / 微软 / Steam 国内专属 CDN 直连（若塔台拉取 steam@cn.list 报 404 可将 @ 替换为 %40）
 ruleset=${policy.direct},https://ruleset.skk.moe/Clash/non_ip/apple_cn.txt
 ruleset=${policy.direct},https://ruleset.skk.moe/Clash/non_ip/microsoft_cdn.txt
 ruleset=${policy.direct},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/steam@cn.list
 
-; ==================== 第 3 级：海外核心 App 业务规则（保障 NSE 后台拉取） ====================
+; ==================== @tier:3 第 3 级：海外核心 App 业务规则（保障 NSE 后台拉取） ====================
 
 ; 4. AI 服务（纯内联核心域名 + Apple Intelligence，严格排在 apple.list 之上防被 apple.com 截胡）
 ruleset=${policy.ai},https://ruleset.skk.moe/Clash/non_ip/apple_intelligence.txt
@@ -161,6 +162,7 @@ ruleset=${policy.ai},[]DOMAIN-SUFFIX,waa-pa.googleapis.com
 ruleset=${policy.ai},[]DOMAIN-SUFFIX,cloudcode-pa.googleapis.com
 ruleset=${policy.ai},[]DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com
 ; Copilot（仅匹配专用域名，不劫持 www.bing.com）
+ruleset=${policy.ai},[]DOMAIN,copilot.github.com
 ruleset=${policy.ai},[]DOMAIN-SUFFIX,githubcopilot.com
 ruleset=${policy.ai},[]DOMAIN-SUFFIX,copilot-proxy.githubusercontent.com
 ruleset=${policy.ai},[]DOMAIN-SUFFIX,copilot.microsoft.com
@@ -181,7 +183,7 @@ ruleset=${policy.finance},[]DOMAIN-SUFFIX,paypal.me
 ; 个人常用海外银行、汇款或券商域名请仅在本地私有规则中追加：
 ; ruleset=${policy.finance},[]DOMAIN-SUFFIX,example-bank.com
 
-; 6. 核心账号与海外邮箱（Google / 微软鉴权与收信同出口防裂脑；默认走自建，保留应急备选）
+; 6. 核心账号与海外邮箱（Google / 微软鉴权与收信同出口防裂脑；默认走主力代理开箱可用，自建用户可在面板切至自建节点）
 ; Google 账号与 Gmail
 ruleset=${policy.core_account},[]DOMAIN,accounts.google.com
 ruleset=${policy.core_account},[]DOMAIN,myaccount.google.com
@@ -217,9 +219,10 @@ ruleset=${policy.domestic_media},[]DOMAIN-SUFFIX,biliapi.com
 ruleset=${policy.domestic_media},[]DOMAIN-SUFFIX,hdslb.com
 ruleset=${policy.domestic_media},[]DOMAIN-SUFFIX,b23.tv
 
-; 8. 国际视频与流媒体（MetaCubeX 活跃纯域名源 + 轻量精选内联）
+; 8. 国际视频与流媒体（MetaCubeX 活跃纯域名源 + 轻量精选内联；fast.com 前置防被 netflix.list 截胡）
 ruleset=${policy.youtube},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/youtube.list
 ruleset=${policy.tiktok},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/tiktok.list
+ruleset=${policy.speedtest},[]DOMAIN-SUFFIX,fast.com
 ruleset=${policy.netflix},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/netflix.list
 ruleset=${policy.disney},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/disney.list
 ruleset=${policy.spotify},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/spotify.list
@@ -257,15 +260,15 @@ ruleset=${policy.global_media},[]DOMAIN-SUFFIX,dmc.nico
 ruleset=${policy.global_media},[]DOMAIN-SUFFIX,soundcloud.com
 ruleset=${policy.global_media},[]DOMAIN-SUFFIX,sndcdn.com
 
-; 9. 专项服务（纯 non_ip 活跃源 + 测速纯内联）
+; 9. 专项服务（纯 non_ip 活跃源 + 测速纯内联；azureedge.net 前置防被 microsoft.txt 默认直连截胡）
 ruleset=${policy.proxy},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/onedrive.list
 ruleset=${policy.steam},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/steam.list
 ruleset=${policy.apple},https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/apple.list
+ruleset=${policy.proxy},[]DOMAIN-SUFFIX,azureedge.net
 ruleset=${policy.microsoft},https://ruleset.skk.moe/Clash/non_ip/microsoft.txt
 ruleset=${policy.telegram},https://ruleset.skk.moe/Clash/non_ip/telegram.txt
 ruleset=${policy.speedtest},[]DOMAIN-SUFFIX,speedtest.net
 ruleset=${policy.speedtest},[]DOMAIN-SUFFIX,ooklaserver.net
-ruleset=${policy.speedtest},[]DOMAIN-SUFFIX,fast.com
 ruleset=${policy.speedtest},[]DOMAIN,speed.cloudflare.com
 
 ; 10. 海外核心 App 与主流海外 CDN 前置代理（保障 NSE 后台拉取 + Sukka non_ip/cdn 与 global）
@@ -319,18 +322,17 @@ ruleset=${policy.proxy},[]DOMAIN-SUFFIX,fastly.net
 ruleset=${policy.proxy},[]DOMAIN-SUFFIX,fastlylb.net
 ruleset=${policy.proxy},[]DOMAIN-SUFFIX,cloudfront.net
 ruleset=${policy.proxy},[]DOMAIN-SUFFIX,amazonaws.com
-ruleset=${policy.proxy},[]DOMAIN-SUFFIX,azureedge.net
 ruleset=${policy.proxy},[]DOMAIN-SUFFIX,jsdelivr.net
 ruleset=${policy.proxy},[]DOMAIN-SUFFIX,unpkg.com
 ruleset=${policy.proxy},[]DOMAIN-SUFFIX,gravatar.com
 ruleset=${policy.proxy},https://ruleset.skk.moe/Clash/non_ip/cdn.txt
 ruleset=${policy.proxy},https://ruleset.skk.moe/Clash/non_ip/global.txt
 
-; ==================== 第 4 级：广告 / 隐私 / 劫持拦截（预留位，暂不启用） ====================
+; ==================== @tier:4 第 4 级：广告 / 隐私 / 劫持拦截（预留位，暂不启用） ====================
 ; 如需启用轻量广告/劫持拦截，请严格保持在此位置（排在全部第 3 级海外 App 业务规则之后），严禁置顶以防误杀推送注册与保活接口，并严控体积防 iOS 50MB OOM：
 ; ruleset=REJECT,https://ruleset.skk.moe/Clash/non_ip/reject.txt
 
-; ==================== 第 5 级：国内常规直连、私有 IP-CIDR、专项 IP 与白名单兜底 ====================
+; ==================== @tier:5 第 5 级：国内常规直连、私有 IP-CIDR、专项 IP 与白名单兜底 ====================
 
 ; 11. 活跃国内域名直连（Sukka domestic + direct，减少穿透 GEOIP 延迟；补充 domestic.txt 未收录的爱奇艺 / 芒果TV CDN）
 ruleset=${policy.direct},[]DOMAIN-SUFFIX,cn
@@ -339,7 +341,7 @@ ruleset=${policy.direct},[]DOMAIN-SUFFIX,imgo.tv
 ruleset=${policy.direct},https://ruleset.skk.moe/Clash/non_ip/domestic.txt
 ruleset=${policy.direct},https://ruleset.skk.moe/Clash/non_ip/direct.txt
 
-; 12. 私有 / 局域网与广播/多播 IPv4 网段直连（均带 no-resolve）
+; 12. 私有 / 局域网与广播/多播 IPv4/IPv6 网段直连（均带 no-resolve）
 ruleset=${policy.direct},[]IP-CIDR,10.0.0.0/8,no-resolve
 ruleset=${policy.direct},[]IP-CIDR,100.64.0.0/10,no-resolve
 ruleset=${policy.direct},[]IP-CIDR,127.0.0.0/8,no-resolve
@@ -348,6 +350,9 @@ ruleset=${policy.direct},[]IP-CIDR,172.16.0.0/12,no-resolve
 ruleset=${policy.direct},[]IP-CIDR,192.168.0.0/16,no-resolve
 ruleset=${policy.direct},[]IP-CIDR,224.0.0.0/4,no-resolve
 ruleset=${policy.direct},[]IP-CIDR,255.255.255.255/32,no-resolve
+ruleset=${policy.direct},[]IP-CIDR6,::1/128,no-resolve
+ruleset=${policy.direct},[]IP-CIDR6,fc00::/7,no-resolve
+ruleset=${policy.direct},[]IP-CIDR6,fe80::/10,no-resolve
 
 ; 13. 苹果非 APNs 官方 IP 段（APNs 5 个专用网段已在第 1 级置顶优先命中 ${policy.apns}）与 Telegram 官方 IP 段
 ruleset=${policy.apple},https://ruleset.skk.moe/Clash/ip/apple_services.txt
@@ -373,10 +378,10 @@ custom_proxy_group=${policy.carrier_ct}`select`[]${policy.fallback}`[]${policy.r
 custom_proxy_group=${policy.carrier_cu}`select`[]${policy.fallback}`[]${policy.region_jp}`[]${policy.region_sg}`[]${policy.region_hk}`[]${policy.region_tw}`[]${policy.region_us}`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请)).*$
 custom_proxy_group=${policy.carrier_5g}`select`[]${policy.fallback}`[]${policy.region_sg}`[]${policy.region_hk}`[]${policy.region_jp}`[]${policy.region_tw}`[]${policy.region_us}`(?i)^(?!.*(剩余|到期|流量|官网|重置|过期|套餐|失联|订阅|维护|公告|通知|网址|地址|群组|客服|邀请)).*$
 
-; 金融支付保持硬隔离；核心账号默认锁定自建节点，留出美/日应急备选以防 VPS 维护时无法登录 Google / 微软
+; 金融支付保持硬隔离防脏 IP（无自建节点时默认触发 REJECT 熔断）；核心账号与 AI 服务默认开箱可用（纯机场用户免手动排雷，有自建节点者可在面板切至「${policy.private_node}」）
 custom_proxy_group=${policy.finance}`select`[]${policy.private_node}`[]DIRECT
-custom_proxy_group=${policy.core_account}`select`[]${policy.private_node}`[]${policy.region_us}`[]${policy.region_jp}`[]DIRECT
-custom_proxy_group=${policy.ai}`select`[]${policy.private_node}`[]${policy.region_us}`[]${policy.region_jp}`[]${policy.region_sg}`[]${policy.region_tw}`[]${policy.region_kr}`[]${policy.region_other}`[]${policy.manual}`[]${policy.proxy}
+custom_proxy_group=${policy.core_account}`select`[]${policy.proxy}`[]${policy.private_node}`[]${policy.region_us}`[]${policy.region_jp}`[]DIRECT
+custom_proxy_group=${policy.ai}`select`[]${policy.region_us}`[]${policy.private_node}`[]${policy.region_jp}`[]${policy.region_sg}`[]${policy.region_tw}`[]${policy.region_kr}`[]${policy.region_other}`[]${policy.manual}`[]${policy.proxy}
 
 custom_proxy_group=${policy.apple}`select`[]DIRECT`[]${policy.proxy}`[]${policy.private_node}`[]${policy.region_hk}`[]${policy.region_us}`[]${policy.region_jp}
 custom_proxy_group=${policy.microsoft}`select`[]DIRECT`[]${policy.proxy}`[]${policy.private_node}`[]${policy.region_hk}`[]${policy.region_us}`[]${policy.region_jp}`[]${policy.region_sg}

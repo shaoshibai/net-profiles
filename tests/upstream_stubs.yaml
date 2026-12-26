@@ -40,6 +40,7 @@ sources:
     - "DOMAIN-SUFFIX,netflix.com"
     - "DOMAIN-SUFFIX,nflxvideo.net"
     - "DOMAIN-SUFFIX,nflximg.net"
+    - "DOMAIN-SUFFIX,fast.com"
 
   "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/disney.list":
     - "DOMAIN-SUFFIX,disneyplus.com"
@@ -71,6 +72,7 @@ sources:
     - "DOMAIN-SUFFIX,microsoft.com"
     - "DOMAIN-SUFFIX,live.com"
     - "DOMAIN-SUFFIX,bing.com"
+    - "DOMAIN-SUFFIX,azureedge.net"
 
   "https://ruleset.skk.moe/Clash/non_ip/telegram.txt":
     - "DOMAIN-SUFFIX,t.me"

@@ -68,7 +68,7 @@ _TIER_TAG_RE = re.compile(r"@tier:(\d+)")
 DESKTOP_JS_TEMPLATE = """__JS_BANNER__
 // 适用于 Clash Verge Rev / Mihomo Party (Clash Party) 全局扩展脚本（Global Extend Script）
 // 功能：注入零泄露弱网 DNS（IPv6 启用 + IPv4 优先 + APNs 远端解析保护）+ APNs 置顶/5223 补漏 + 非 CN QUIC 拦截 + TUN 防 SMHNR 泄露 + 高吞吐进程直连前置
-// 独立挂载说明：默认指向主配置「__APNS_POLICY__」策略组；挂载至第三方机场配置时会自动回退匹配「PROXY」或「__PROXY_POLICY__」，避免找不到策略组报错。
+// 独立挂载说明：默认指向主配置「__APNS_POLICY_COMMENT__」策略组；挂载至第三方机场配置时会自动回退匹配「PROXY」或「__PROXY_POLICY_COMMENT__」，避免找不到策略组报错。
 
 function resolveApnsPolicy(config, defaultPolicy) {
   const groups = Array.isArray(config["proxy-groups"]) ? config["proxy-groups"] : [];
@@ -98,10 +98,10 @@ function main(config) {
     "route-exclude-address": __EXCLUDE_CIDRS__,
   });
 
-  const apnsPolicy = resolveApnsPolicy(config, "__APNS_POLICY__");
+  const apnsPolicy = resolveApnsPolicy(config, __APNS_POLICY_JSON__);
   const apnsTemplates = __APNS_TEMPLATES__;
   const apnsRules = apnsPolicy
-    ? apnsTemplates.map((tpl) => tpl.replace("__POLICY__", apnsPolicy))
+    ? apnsTemplates.map((tpl) => tpl.split("__POLICY__").join(apnsPolicy))
     : [];
   const quicBlockRules = __QUIC_BLOCK_RULES__;
   const bypassRules = __PROCESS_RULES__;
@@ -132,15 +132,27 @@ def bool_str(val: bool) -> str:
     return "true" if val else "false"
 
 
+def _single_line(val: Any) -> str:
+    """将单行注释/INI 头标量中的换行符折叠为空格，防止多行注入逃逸。"""
+    return re.sub(r"[\r\n]+", " ", str(val)).strip()
+
+
+def yaml_scalar(val: Any) -> str:
+    """使用 JSON 双引号字面量安全转义 YAML 标量（兼容 `: `、换行、引号与特殊符号）。"""
+    return json.dumps(str(val), ensure_ascii=False)
+
+
 def to_clash_policy_key(domain: str) -> str:
-    """将前缀 *.example.com 转为 Clash/Mihomo/Stash nameserver-policy 使用的 +.example.com。"""
-    return f"+.{domain[2:]}" if domain.startswith("*.") else domain
+    """将单前导 *.example.com 转为 Clash/Mihomo/Stash 使用的 +.example.com（同时匹配裸根域与子域）。"""
+    if domain.startswith("*.") and "*" not in domain[2:] and "?" not in domain[2:]:
+        return f"+.{domain[2:]}"
+    return domain
 
 
 def yaml_list(items: list[str], indent: int = 2, quote: bool = True) -> str:
     pad = " " * indent
     if quote:
-        return "\n".join(f'{pad}- "{item}"' for item in items)
+        return "\n".join(f"{pad}- {yaml_scalar(item)}" for item in items)
     return "\n".join(f"{pad}- {item}" for item in items)
 
 
@@ -154,9 +166,10 @@ def _make_apns_5223_rule(apns_policy: str) -> RuleIR:
     """构造 17.0.0.0/8 + 5223 纯 IP 补漏统一 IR（仅限原生客户端守卫模块，不含 subconverter）。"""
     loc = SourceLoc(file="rules/apns.list", line=3, module="apns-guard", tier=1)
     return parse_rule_line(
-        f"AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DEST-PORT,5223)),{apns_policy}",
+        "AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DEST-PORT,5223))",
         loc=loc,
-        has_policy=True,
+        has_policy=False,
+        default_policy=apns_policy,
         inherited_only=frozenset(
             {"surge", "egern", "shadowrocket", "stash", "mihomo", "mihomo_desktop"}
         ),
@@ -164,12 +177,29 @@ def _make_apns_5223_rule(apns_policy: str) -> RuleIR:
 
 
 def _make_quic_block_rule() -> RuleIR:
-    """构造非 CN UDP/443 QUIC 拦截统一 IR（仅限 Stash / Mihomo 底座）。"""
+    """构造非国内/非私网 UDP/443 QUIC 拦截统一 IR（仅限 Stash / Mihomo 底座，均采用双端原生支持语法）。"""
     loc = SourceLoc(
         file="source/security-source.yaml", line=7, module="security-base", tier=1
     )
+    bypass_expr = ",".join(
+        [
+            "(GEOSITE,cn)",
+            "(GEOIP,CN,no-resolve)",
+            "(IP-CIDR,10.0.0.0/8,no-resolve)",
+            "(IP-CIDR,100.64.0.0/10,no-resolve)",
+            "(IP-CIDR,127.0.0.0/8,no-resolve)",
+            "(IP-CIDR,169.254.0.0/16,no-resolve)",
+            "(IP-CIDR,172.16.0.0/12,no-resolve)",
+            "(IP-CIDR,192.168.0.0/16,no-resolve)",
+            "(IP-CIDR6,::1/128,no-resolve)",
+            "(IP-CIDR6,fc00::/7,no-resolve)",
+            "(IP-CIDR6,fe80::/10,no-resolve)",
+        ]
+    )
     return parse_rule_line(
-        "AND,((PROTOCOL,UDP),(DEST-PORT,443),(NOT,((GEOSITE,cn)))),REJECT",
+        f"AND,((PROTOCOL,UDP),(DEST-PORT,443),(NOT,((OR,({bypass_expr}))))) ,REJECT".replace(
+            ") ,REJECT", "),REJECT"
+        ),
         loc=loc,
         has_policy=True,
         inherited_only=frozenset({"stash", "mihomo", "mihomo_desktop"}),
@@ -182,10 +212,15 @@ def load_synced_direct_ir(
     direct_policy: str,
     root: Path = ROOT,
 ) -> list[RuleIR]:
-    """从 source/security-source.yaml 解析需同步至 tower-main.ini 的直连域名 IR（去重保序）。"""
+    """从 source/security-source.yaml 解析需同步至 tower-main.ini 的直连域名 IR（去重保序，含 Captive 探测域）。"""
     rel_file = str(source_path.relative_to(root))
     raw_items: list[tuple[str, int, frozenset[str], frozenset[str]]] = []
-    for key in ("bank_gov_domains", "carrier_auth_domains", "cn_extra_direct_domains"):
+    for key in (
+        "bank_gov_domains",
+        "carrier_auth_domains",
+        "captive_domains",
+        "cn_extra_direct_domains",
+    ):
         raw_items.extend(parse_yaml_string_list_items(source_path, (key,), root=root))
 
     seen: set[str] = set()
@@ -673,7 +708,7 @@ def build_mihomo_dns_dict(cfg: dict) -> dict:
         "direct-nameserver-follow-policy": True,
         "nameserver": list(dns["proxy_doh"]),
         "nameserver-policy": policy,
-        "fake-ip-filter": real_ip,
+        "fake-ip-filter": [to_clash_policy_key(d) for d in real_ip],
     }
 
 
@@ -683,7 +718,9 @@ def build_egern(cfg: dict, profile: ProfileConfig) -> str:
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
     mod_name, mod_desc, mod_author = profile.module_meta("security", "egern")
 
-    bypass = dedup(cfg["bank_gov_domains"] + cfg["carrier_auth_domains"])
+    bypass = dedup(
+        cfg["bank_gov_domains"] + cfg["carrier_auth_domains"] + cfg["captive_domains"]
+    )
     real_ip = dedup(
         cfg["lan_domains"]
         + cfg["bank_gov_domains"]
@@ -717,10 +754,18 @@ def build_egern(cfg: dict, profile: ProfileConfig) -> str:
 
     def add_forward(domains: list[str], upstream: str) -> None:
         for d in domains:
-            rule_type = "domain_wildcard" if "*" in d else "domain"
+            if d.startswith("*.") and "*" not in d[2:] and "?" not in d[2:]:
+                rule_type = "domain_suffix"
+                match_val = d[2:]
+            elif "*" in d or "?" in d:
+                rule_type = "domain_wildcard"
+                match_val = d
+            else:
+                rule_type = "domain"
+                match_val = d
             forward_blocks.append(
                 f"    - {rule_type}:\n"
-                f'        match: "{d}"\n'
+                f"        match: {yaml_scalar(match_val)}\n"
                 f"        value: {upstream}"
             )
 
@@ -741,9 +786,9 @@ def build_egern(cfg: dict, profile: ProfileConfig) -> str:
     return (
         f"{BANNER}\n"
         "# Egern Profile/界面必核项（模块规范不包含顶层隧道与协议开关）：ipv6: true / block_quic: true / include_all_networks: true / include_apns: true / include_local_networks: false / include_cellular_services: false\n"
-        f"name: {mod_name}\n"
-        f"description: {mod_desc}\n"
-        f"author: {mod_author}\n\n"
+        f"name: {yaml_scalar(mod_name)}\n"
+        f"description: {yaml_scalar(mod_desc)}\n"
+        f"author: {yaml_scalar(mod_author)}\n\n"
         "bypass_tunnel_proxy:\n"
         f"{yaml_list(bypass, indent=2, quote=True)}\n\n"
         "real_ip_domains:\n"
@@ -751,7 +796,7 @@ def build_egern(cfg: dict, profile: ProfileConfig) -> str:
         "mitm:\n"
         "  hostnames:\n"
         "    excludes:\n"
-        f'      - "{mitm_exclude}"\n\n'
+        f"      - {yaml_scalar(mitm_exclude)}\n\n"
         "dns:\n"
         "  bootstrap:\n"
         f"{yaml_list(bootstrap, indent=4, quote=False)}\n"
@@ -773,8 +818,13 @@ def build_egern_apns_guard(
 ) -> str:
     opts = cfg.get("options", {})
     default_policy = profile.policy("apns")
+    safe_comment_policy = _single_line(default_policy)
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
     mod_name, mod_desc, mod_author = profile.module_meta("apns", "egern")
+    compat_desc = (
+        f"默认指向主配置「{default_policy}」独立 fallback 策略组；"
+        "独立挂载至第三方机场配置时请改为 PROXY（或对应策略组名）"
+    )
 
     rule_blocks = [
         render_egern_yaml(r, policy_override="{{{APNS_POLICY}}}", indent=2)
@@ -783,21 +833,21 @@ def build_egern_apns_guard(
 
     return (
         f"{APNS_BANNER}\n"
-        f"# 独立挂载说明：默认配合本仓库主配置使用「{default_policy}」策略组；\n"
+        f"# 独立挂载说明：默认配合本仓库主配置使用「{safe_comment_policy}」策略组；\n"
         "# 若独立挂载至第三方机场配置（无该策略组），请在 Egern 模块参数的 compat_arguments 中将 APNS_POLICY 改为 PROXY（或目标代理组名），避免找不到策略组报错。\n"
-        f"name: {mod_name}\n"
-        f"description: {mod_desc}\n"
-        f"author: {mod_author}\n"
+        f"name: {yaml_scalar(mod_name)}\n"
+        f"description: {yaml_scalar(mod_desc)}\n"
+        f"author: {yaml_scalar(mod_author)}\n"
         "compat_arguments:\n"
-        f'  APNS_POLICY: "{default_policy}"\n'
-        f'compat_arguments_desc: "默认指向主配置「{default_policy}」独立 fallback 策略组；独立挂载至第三方机场配置时请改为 PROXY（或对应策略组名）"\n\n'
+        f"  APNS_POLICY: {yaml_scalar(default_policy)}\n"
+        f"compat_arguments_desc: {yaml_scalar(compat_desc)}\n\n"
         "rules:\n"
         + "\n".join(rule_blocks)
         + "\n\n"
         "mitm:\n"
         "  hostnames:\n"
         "    excludes:\n"
-        f'      - "{mitm_exclude}"\n'
+        f"      - {yaml_scalar(mitm_exclude)}\n"
     )
 
 
@@ -808,9 +858,11 @@ def build_mihomo(cfg: dict, lowered_quic: list[LoweredRule]) -> str:
     policy_lines = []
     for k, v in dns_dict["nameserver-policy"].items():
         if isinstance(v, list):
-            policy_lines.append(f'    "{k}":\n{yaml_list(v, indent=6, quote=False)}')
+            policy_lines.append(
+                f"    {yaml_scalar(k)}:\n{yaml_list(v, indent=6, quote=False)}"
+            )
         else:
-            policy_lines.append(f'    "{k}": {v}')
+            policy_lines.append(f"    {yaml_scalar(k)}: {v}")
 
     quic_rules = [render_classical(r) for r in lowered_quic]
 
@@ -842,7 +894,7 @@ def build_mihomo(cfg: dict, lowered_quic: list[LoweredRule]) -> str:
         + "\n"
         "  fake-ip-filter:\n"
         f"{yaml_list(dns_dict['fake-ip-filter'], indent=4, quote=True)}\n\n"
-        "# 适用于支持 +rules 前置合并语法的 Mihomo 覆写加载器；Clash Verge Rev 桌面端统一使用 desktop-override.js\n"
+        "# 适用于支持 +rules 前置合并语法的 Mihomo 覆写加载器（如 Sub-Store / Mihomo Party）；Clash Verge Rev 桌面端统一使用 desktop-override.js\n"
         "+rules:\n"
         f"{yaml_list(quic_rules, indent=2, quote=True)}\n"
     )
@@ -852,12 +904,13 @@ def build_mihomo_apns_guard(
     lowered_apns: list[LoweredRule], profile: ProfileConfig
 ) -> str:
     policy = profile.policy("apns")
+    safe_comment_policy = _single_line(policy)
     rules = [render_classical(r) for r in lowered_apns]
 
     return (
         f"{APNS_BANNER}\n"
-        "# 适用说明：+rules 适用于支持该前置合并语法的覆写加载器（不会覆盖主配置其余规则）；Clash Verge Rev 桌面端请统一使用 modules/mihomo/desktop-override.js。\n"
-        f"# 独立挂载说明：默认指向主配置「{policy}」独立 fallback 策略组；若挂载至第三方机场配置（无该策略组），请将下方所有「{policy}」替换为 PROXY（或目标策略组名），避免找不到策略组导致内核加载报错。\n"
+        "# 适用说明：+rules 适用于支持该前置合并语法的覆写加载器（如 Sub-Store / Mihomo Party，不会覆盖主配置其余规则）；Clash Verge Rev 桌面端请统一使用 modules/mihomo/desktop-override.js。\n"
+        f"# 独立挂载说明：默认指向主配置「{safe_comment_policy}」独立 fallback 策略组；若挂载至第三方机场配置（无该策略组），请将下方所有「{safe_comment_policy}」替换为 PROXY（或目标策略组名），避免找不到策略组导致内核加载报错。\n"
         "+rules:\n"
         f"{yaml_list(rules, indent=2, quote=True)}\n"
     )
@@ -888,7 +941,9 @@ def build_mihomo_desktop_js(
     if proxy_policy == "PROXY":
         fallback_candidates = '[defaultPolicy, "PROXY"]'
     else:
-        fallback_candidates = f'[defaultPolicy, "PROXY", {json.dumps(proxy_policy, ensure_ascii=False)}]'
+        fallback_candidates = (
+            f'[defaultPolicy, "PROXY", {json.dumps(proxy_policy, ensure_ascii=False)}]'
+        )
 
     dns_json = json.dumps(dns_dict, ensure_ascii=False, indent=2).replace("\n", "\n  ")
     cidrs_json = json.dumps(exclude_cidrs, ensure_ascii=False, indent=2).replace(
@@ -904,18 +959,24 @@ def build_mihomo_desktop_js(
         "\n", "\n  "
     )
 
-    return (
-        DESKTOP_JS_TEMPLATE.replace("__JS_BANNER__", JS_BANNER)
-        .replace("__IPV6__", ipv6_flag)
-        .replace("__APNS_POLICY__", apns_policy)
-        .replace("__PROXY_POLICY__", proxy_policy)
-        .replace("__FALLBACK_CANDIDATES__", fallback_candidates)
-        .replace("__DNS_JSON__", dns_json)
-        .replace("__STRICT_ROUTE__", strict_route)
-        .replace("__EXCLUDE_CIDRS__", cidrs_json)
-        .replace("__APNS_TEMPLATES__", apns_json)
-        .replace("__QUIC_BLOCK_RULES__", quic_json)
-        .replace("__PROCESS_RULES__", rules_json)
+    replacements = {
+        "__JS_BANNER__": JS_BANNER,
+        "__IPV6__": ipv6_flag,
+        "__APNS_POLICY_COMMENT__": _single_line(apns_policy),
+        "__PROXY_POLICY_COMMENT__": _single_line(proxy_policy),
+        "__APNS_POLICY_JSON__": json.dumps(apns_policy, ensure_ascii=False),
+        "__FALLBACK_CANDIDATES__": fallback_candidates,
+        "__DNS_JSON__": dns_json,
+        "__STRICT_ROUTE__": strict_route,
+        "__EXCLUDE_CIDRS__": cidrs_json,
+        "__APNS_TEMPLATES__": apns_json,
+        "__QUIC_BLOCK_RULES__": quic_json,
+        "__PROCESS_RULES__": rules_json,
+    }
+    return re.sub(
+        r"__[A-Z0-9_]+__",
+        lambda m: replacements.get(m.group(0), m.group(0)),
+        DESKTOP_JS_TEMPLATE,
     )
 
 
@@ -929,14 +990,17 @@ def build_stash(
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
     mod_name, mod_desc, _ = profile.module_meta("security", "stash")
 
-    real_ip = dedup(
-        cfg["lan_domains"]
-        + cfg["bank_gov_domains"]
-        + cfg["carrier_auth_domains"]
-        + cfg["captive_domains"]
-        + cfg["system_probe_and_time_domains"]
-        + cfg["domestic_stun_domains"]
-    )
+    real_ip = [
+        to_clash_policy_key(d)
+        for d in dedup(
+            cfg["lan_domains"]
+            + cfg["bank_gov_domains"]
+            + cfg["carrier_auth_domains"]
+            + cfg["captive_domains"]
+            + cfg["system_probe_and_time_domains"]
+            + cfg["domestic_stun_domains"]
+        )
+    ]
     apns_proxy_domains = dedup(cfg.get("apns_proxy_dns_domains", []))
     system_domains = dedup(
         cfg["captive_domains"] + cfg["carrier_auth_domains"] + cfg["lan_domains"]
@@ -946,33 +1010,36 @@ def build_stash(
     policy_lines = []
     for d in apns_proxy_domains:
         policy_lines.append(
-            f'    "{to_clash_policy_key(d)}":\n{yaml_list(dns["proxy_doh"], indent=6, quote=False)}'
+            f"    {yaml_scalar(to_clash_policy_key(d))}:\n{yaml_list(dns['proxy_doh'], indent=6, quote=False)}"
         )
     for d in system_domains:
-        policy_lines.append(f'    "{to_clash_policy_key(d)}": system')
+        policy_lines.append(f"    {yaml_scalar(to_clash_policy_key(d))}: system")
     for d in apple_local_domains:
         policy_lines.append(
-            f'    "{to_clash_policy_key(d)}":\n{yaml_list(dns["cn_doh"], indent=6, quote=False)}'
+            f"    {yaml_scalar(to_clash_policy_key(d))}:\n{yaml_list(dns['cn_doh'], indent=6, quote=False)}"
         )
 
     quic_rules = [render_classical(r) for r in lowered_quic]
 
     return (
         f"{BANNER}\n"
-        f"name: {mod_name}\n"
-        f"desc: {mod_desc}\n\n"
+        f"name: {yaml_scalar(mod_name)}\n"
+        f"desc: {yaml_scalar(mod_desc)}\n\n"
         f"ipv6: {ipv6_flag}\n\n"
         "http:\n"
         "  mitm:\n"
-        f'    - "-{mitm_exclude}"\n\n'
+        f"    - {yaml_scalar(f'-{mitm_exclude}')}\n\n"
         "dns:\n"
         "  enable: true\n"
         f"  ipv6: {dns_ipv6}\n"
         "  enhanced-mode: fake-ip\n"
         "  fake-ip-range: 198.18.0.1/16\n"
-        "  default-nameserver:\n"
+        "  follow-rule: true\n"
+        "  default-nameserver: #!replace\n"
         f"{yaml_list(dns['bootstrap'], indent=4, quote=False)}\n"
-        "  nameserver:\n"
+        "  proxy-server-nameserver: #!replace\n"
+        f"{yaml_list(dns['cn_doh'], indent=4, quote=False)}\n"
+        "  nameserver: #!replace\n"
         f"{yaml_list(dns['cn_doh'], indent=4, quote=False)}\n"
         "  nameserver-policy:\n"
         + "\n".join(policy_lines)
@@ -989,6 +1056,7 @@ def build_stash_apns_guard(
 ) -> str:
     opts = cfg.get("options", {})
     policy = profile.policy("apns")
+    safe_comment_policy = _single_line(policy)
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
     mod_name, mod_desc, _ = profile.module_meta("apns", "stash")
 
@@ -996,13 +1064,13 @@ def build_stash_apns_guard(
 
     return (
         f"{APNS_BANNER}\n"
-        f"# 独立挂载说明：兼容 Stash 3.x / 5.x，默认指向主配置「{policy}」独立 fallback 策略组；\n"
-        f"# 若独立挂载至第三方机场配置（无该策略组），请将下方所有「{policy}」替换为 PROXY（或目标策略组名），避免找不到策略组导致覆写加载报错。\n"
-        f"name: {mod_name}\n"
-        f"desc: {mod_desc}\n\n"
+        f"# 独立挂载说明：兼容 Stash 3.x / 5.x，默认指向主配置「{safe_comment_policy}」独立 fallback 策略组；\n"
+        f"# 若独立挂载至第三方机场配置（无该策略组），请将下方所有「{safe_comment_policy}」替换为 PROXY（或目标策略组名），避免找不到策略组导致覆写加载报错。\n"
+        f"name: {yaml_scalar(mod_name)}\n"
+        f"desc: {yaml_scalar(mod_desc)}\n\n"
         "http:\n"
         "  mitm:\n"
-        f'    - "-{mitm_exclude}"\n\n'
+        f"    - {yaml_scalar(f'-{mitm_exclude}')}\n\n"
         "rules:\n"
         f"{yaml_list(rules, indent=2, quote=True)}\n"
     )
@@ -1051,8 +1119,8 @@ def build_surge(cfg: dict, profile: ProfileConfig) -> str:
     output = (
         f"{BANNER}\n"
         "# Surge 禁区提示：严禁在主配置 [SSID Setting] 中将 suspend = true 与 include-all-networks = true 混用。\n"
-        f"#!name={mod_name}\n"
-        f"#!desc={mod_desc}\n\n"
+        f"#!name={_single_line(mod_name)}\n"
+        f"#!desc={_single_line(mod_desc)}\n\n"
         "[General]\n"
         f"ipv6 = {ipv6_flag}\n"
         "ipv6-vif = auto\n"
@@ -1091,7 +1159,7 @@ def build_surge_apns_guard(
     cfg: dict, lowered_apns: list[LoweredRule], profile: ProfileConfig
 ) -> str:
     opts = cfg.get("options", {})
-    default_policy = profile.policy("apns")
+    default_policy = _single_line(profile.policy("apns"))
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
     mod_name, mod_desc, _ = profile.module_meta("apns", "surge")
 
@@ -1103,8 +1171,8 @@ def build_surge_apns_guard(
         f"{APNS_BANNER}\n"
         f"# 独立挂载说明：默认配合本仓库主配置使用「{default_policy}」独立 fallback 策略组；\n"
         "# 若独立挂载至第三方机场配置（无该策略组），请在 Surge 模块参数界面将 APNS_POLICY 改为 PROXY（或目标代理组名），避免加载报错。\n"
-        f"#!name={mod_name}\n"
-        f"#!desc={mod_desc}\n"
+        f"#!name={_single_line(mod_name)}\n"
+        f"#!desc={_single_line(mod_desc)}\n"
         f"#!arguments=APNS_POLICY:{default_policy}\n"
         f"#!arguments-desc=默认指向主配置「{default_policy}」策略组；独立挂载至第三方机场配置时，请在此参数改为 PROXY（或对应策略组名）\n\n"
         "[Rule]\n"
@@ -1161,8 +1229,8 @@ def build_shadowrocket(cfg: dict, profile: ProfileConfig) -> str:
     return (
         f"{BANNER}\n"
         "# App 界面必核项：小火箭需同步在 App 内「设置 → 隧道」手动开启「包括所有网络 / 包括 APNs / 强制路由」（保持「包括本地网络」与「包括蜂窝服务」关闭）。\n"
-        f"#!name={mod_name}\n"
-        f"#!desc={mod_desc}\n\n"
+        f"#!name={_single_line(mod_name)}\n"
+        f"#!desc={_single_line(mod_desc)}\n\n"
         "[General]\n"
         f"ipv6 = {ipv6_flag}\n"
         f"prefer-ipv6 = {prefer_ipv6}\n"
@@ -1191,7 +1259,7 @@ def build_shadowrocket_apns_guard(
     cfg: dict, lowered_apns: list[LoweredRule], profile: ProfileConfig
 ) -> str:
     opts = cfg.get("options", {})
-    policy = profile.policy("apns")
+    policy = _single_line(profile.policy("apns"))
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
     mod_name, mod_desc, _ = profile.module_meta("apns", "shadowrocket")
 
@@ -1201,8 +1269,8 @@ def build_shadowrocket_apns_guard(
         f"{APNS_BANNER}\n"
         f"# 独立挂载说明：默认配合本仓库主配置使用「{policy}」独立 fallback 策略组；\n"
         f"# 若独立挂载至第三方机场配置（无该策略组），请将下方所有「{policy}」替换为 PROXY（或目标代理组名），避免找不到策略组导致加载报错。\n"
-        f"#!name={mod_name}\n"
-        f"#!desc={mod_desc}\n\n"
+        f"#!name={_single_line(mod_name)}\n"
+        f"#!desc={_single_line(mod_desc)}\n\n"
         "[Rule]\n"
         + "\n".join(rules)
         + "\n\n"
@@ -1247,11 +1315,16 @@ def render_synced_tower_ini(
             + "\n".join(render_subconverter_ruleset(r) for r in lowered_extra_proxy)
             + "\n\n"
         )
-        tier4_anchor = "; ==================== 第 4 级"
-        if tier4_anchor in updated:
-            updated = updated.replace(tier4_anchor, extra_block + tier4_anchor, 1)
+        m_tier4 = re.search(r"^[;#][^\r\n]*@tier:4\b", updated, re.MULTILINE)
+        if m_tier4:
+            pos = m_tier4.start()
+            updated = updated[:pos] + extra_block + updated[pos:]
         else:
-            updated = updated.rstrip("\n") + "\n\n" + extra_block
+            tier4_anchor = "; ==================== 第 4 级"
+            if tier4_anchor in updated:
+                updated = updated.replace(tier4_anchor, extra_block + tier4_anchor, 1)
+            else:
+                updated = updated.rstrip("\n") + "\n\n" + extra_block
 
     return updated
 
@@ -1280,14 +1353,6 @@ def build_mrs_rule_sets(result: dict[str, Any]) -> dict[str, list[RuleIR]]:
     apns_group: list[RuleIR] = list(result["apns_pure_ir"]) + [result["apns_5223_ir"]]
 
     security_direct: list[RuleIR] = list(result["synced_direct_ir"])
-    security_direct.append(
-        RuleIR(
-            rule_type=RuleType.DOMAIN,
-            value="captive.apple.com",
-            policy=direct_policy,
-            loc=SourceLoc("source/security-source.yaml", 67, "security-source", 2),
-        )
-    )
     private_cidrs = dedup(
         cfg.get("desktop_tun_bypass", {}).get("route_exclude_cidrs", cfg["lan_cidrs"])
     )

@@ -7,9 +7,9 @@
 <!-- AUTO-GEN:STATS:START -->
 | 工程指标 | 当前基线（确定性统计） |
 | :--- | :--- |
-| **验证通过 IR 规则总数** | `285` 条（严格语义校验 + 跨客户端方言门禁通过） |
+| **验证通过 IR 规则总数** | `290` 条（严格语义校验 + 跨客户端方言门禁通过） |
 | **支持目标客户端** | `6` 端（共 `11` 份客户端模块 + `4` 份 Mihomo `.mrs` 二进制规则集） |
-| **离线回归断言总数** | `240` 组（`40` cases × `6` clients，`--mode stub`） |
+| **离线回归断言总数** | `288` 组（`48` cases × `6` clients，`--mode stub`） |
 | **当前主订阅通道** | `main`（仓库 `shaoshibai/net-profiles`，由 `profile.yaml` 的 `repo.subscribe_ref` 控制） |
 <!-- AUTO-GEN:STATS:END -->
 
@@ -22,7 +22,7 @@
 
 | 目标 / 客户端 | 产物文件与用途 | 规则数 | Raw 订阅链接 | 导入顺序与兼容提示 |
 | :--- | :--- | :---: | :--- | :--- |
-| **塔台 / Subconverter 主模板** | `subconverter/tower-main.ini`<br>5 级分流主模板（含独立 `APNs` fallback 组） | `271` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/subconverter/tower-main.ini` | 供塔台 / Subconverter 拉取导出各端完整主配置 |
+| **塔台 / Subconverter 主模板** | `subconverter/tower-main.ini`<br>5 级分流主模板（含独立 `APNs` fallback 组） | `276` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/subconverter/tower-main.ini` | 供塔台 / Subconverter 拉取导出各端完整主配置 |
 | **单一 APNs 纯规则源** | `rules/apns.list`<br>全端复用无策略名纯规则源（域名 + 5 段 Push CIDR） | `7` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/rules/apns.list` | 可独立作为 rule-set 引用；5223 补漏由各端 apns-guard 注入 |
 | **Egern** | `modules/egern/security-base.yaml`<br>安全底座（DNS / 防白屏 / MITM 排除） | DNS/配置 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/egern/security-base.yaml` | 先挂安全底座再挂 APNs 守卫；界面开启 IPv6 / 拦截 QUIC / 包含所有网络与 APNs；第三方机场在 compat_arguments 改 APNS_POLICY |
 | **Egern** | `modules/egern/apns-guard.yaml`<br>APNs 守卫（置顶 + 5223 补漏 + compat_arguments） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/main/modules/egern/apns-guard.yaml` | 挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名 |
@@ -44,17 +44,18 @@
 | :--- | :---: | :---: | :--- | :--- |
 | `mrs/apns-domain.mrs` | `domain` | `2` 条 | 指向 `APNs`；5223 复合补漏仍由 `apns-guard.yaml` 承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/apns-domain.mrs` |
 | `mrs/apns-ipcidr.mrs` | `ipcidr` | `5` 条 | 指向 `APNs`，务必搭配 `no-resolve`；残余 `AND` 规则由守卫模块承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/apns-ipcidr.mrs` |
-| `mrs/security-direct-domain.mrs` | `domain` | `68` 条 | 指向 `🎯 全球直连`（银行/政务/一键登录/高敏直连域） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/security-direct-domain.mrs` |
-| `mrs/security-direct-ipcidr.mrs` | `ipcidr` | `8` 条 | 指向 `🎯 全球直连`，务必搭配 `no-resolve`；桌面进程规则由 `desktop-override.js` 承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/security-direct-ipcidr.mrs` |
+| `mrs/security-direct-domain.mrs` | `domain` | `69` 条 | 指向 `🎯 全球直连`（银行/政务/一键登录/高敏直连域） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/security-direct-domain.mrs` |
+| `mrs/security-direct-ipcidr.mrs` | `ipcidr` | `11` 条 | 指向 `🎯 全球直连`，务必搭配 `no-resolve`；桌面进程规则由 `desktop-override.js` 承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/security-direct-ipcidr.mrs` |
 <!-- AUTO-GEN:ARTIFACTS:END -->
 
 ## 二、部署必核对清单
 
-1. **节点命名前缀**：为高信任度独享/自建节点备注加上 `自建`、`独享`、`Private` 或 `MyVPS` 任一关键字，方可进入 `🛡️ 自建节点` 硬隔离组（未匹配到自建节点时金融组自动触发 `REJECT` 熔断）；若有专用低抖动纯 TCP 推送主稳节点，可附加 `APNs` 或 `Push` 关键字优先锁入独立 `APNs`（`fallback`）组。
+1. **节点命名前缀与自建分组用法**：为高信任度独享/自建节点备注加上 `自建`、`独享`、`Private` 或 `MyVPS` 任一关键字，即可归入 `🛡 自建节点` 组。`💳 金融支付` 默认锁定 `🛡 自建节点` 硬隔离（无自建节点时自动触发 `REJECT` 熔断防脏 IP）；`🤖 AI 服务`（默认首位 `🇺🇸 美国节点`）与 `🔒 核心账号`（默认首位 `🚀 节点选择`）对纯机场用户开箱即用，拥有自建节点的用户可在客户端面板将其手动切换至 `🛡 自建节点`。若有专用低抖动纯 TCP 推送主稳节点，可附加 `APNs` 或 `Push` 关键字优先锁入独立 `APNs`（`fallback`）组。
 2. **Shadowrocket 界面必核项**：除导入模块外，小火箭需同步在 App 内「设置 → 隧道」手动开启 **包括所有网络 / 包括 APNs / 强制路由**（保持「包括本地网络」与「包括蜂窝服务」关闭）。
 3. **Egern 界面/Profile 必核项**：`設定` 中开启 **IPv6**、开启 **拦截 QUIC（`block_quic: true`）**、开启 **策略变更时关闭连接**；`隧道` 中开启 **包含所有网络** 与 **包含 APNs**（保持「包含本地网络」和「包含蜂窝服务」关闭；需开 iPhone 个人热点时临时关闭代理）。如塔台导出的主配置第 1 行自带 `dns: {}` 且导致模块 DNS 未生效，删除该空行即可。
 4. **Surge 禁区**：严禁在主配置 `[SSID Setting]` 中将 `suspend = true` 与 `include-all-networks = true` 混用。
-5. **系统与浏览器防旁路**：
+5. **Mihomo `+rules:` 加载器适用范围**：`modules/mihomo/security-override.yaml` 与 `apns-guard.yaml` 使用的 `+rules:` 前置合并语法适用于支持该扩展的覆写加载器（如 Sub-Store、Mihomo Party 等）；Clash Verge Rev 桌面端请统一挂载 `modules/mihomo/desktop-override.js`，裸内核 `mihomo -c` 用户请直接通过 `rule-providers` 挂载 `mrs/*.mrs` 二进制规则集。
+6. **系统与浏览器防旁路**：
    - iOS：删除未使用的第三方加密 DNS 描述文件；若启用 MITM，确认首位已排除 `-*.push.apple.com`。
    - Android：系统「私人 DNS」设为关闭。
    - Windows / macOS：开启客户端 TUN 模式（使用 `desktop-override.js`）；关闭 Chrome / Edge / Firefox 设置中的「使用安全 DNS」。

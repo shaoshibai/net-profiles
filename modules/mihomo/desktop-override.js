@@ -399,38 +399,38 @@ function main(config) {
       ]
     },
     "fake-ip-filter": [
-      "*.lan",
-      "*.local",
-      "*.internal",
-      "*.home.arpa",
-      "*.ccb.com",
-      "*.abcchina.com",
-      "*.abcchina.com.cn",
-      "*.icbc.com.cn",
-      "*.cmbchina.com",
-      "*.boc.cn",
-      "*.95516.com",
-      "*.bankcomm.com",
-      "*.psbc.com",
-      "*.pingan.com",
-      "*.citicbank.com",
-      "*.cib.com.cn",
-      "*.spdb.com.cn",
-      "*.12306.cn",
-      "*.gov.cn",
-      "*.cmpassport.com",
-      "*.id6.me",
-      "*.wostore.cn",
+      "+.lan",
+      "+.local",
+      "+.internal",
+      "+.home.arpa",
+      "+.ccb.com",
+      "+.abcchina.com",
+      "+.abcchina.com.cn",
+      "+.icbc.com.cn",
+      "+.cmbchina.com",
+      "+.boc.cn",
+      "+.95516.com",
+      "+.bankcomm.com",
+      "+.psbc.com",
+      "+.pingan.com",
+      "+.citicbank.com",
+      "+.cib.com.cn",
+      "+.spdb.com.cn",
+      "+.12306.cn",
+      "+.gov.cn",
+      "+.cmpassport.com",
+      "+.id6.me",
+      "+.wostore.cn",
       "captive.apple.com",
       "connectivitycheck.gstatic.com",
       "localhost.ptlogin2.qq.com",
-      "*.msftconnecttest.com",
-      "*.msftncsi.com",
+      "+.msftconnecttest.com",
+      "+.msftncsi.com",
       "time.*.com",
       "time.*.gov",
       "time.*.apple.com",
       "ntp.*.com",
-      "*.ntp.org.cn",
+      "+.ntp.org.cn",
       "pool.ntp.org",
       "stun.qq.com",
       "stun.weixin.qq.com"
@@ -452,7 +452,10 @@ function main(config) {
       "172.16.0.0/12",
       "192.168.0.0/16",
       "224.0.0.0/4",
-      "255.255.255.255/32"
+      "255.255.255.255/32",
+      "::1/128",
+      "fc00::/7",
+      "fe80::/10"
     ],
   });
 
@@ -468,10 +471,10 @@ function main(config) {
     "AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),__POLICY__"
   ];
   const apnsRules = apnsPolicy
-    ? apnsTemplates.map((tpl) => tpl.replace("__POLICY__", apnsPolicy))
+    ? apnsTemplates.map((tpl) => tpl.split("__POLICY__").join(apnsPolicy))
     : [];
   const quicBlockRules = [
-    "AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((GEOSITE,cn)))),REJECT"
+    "AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((OR,((GEOSITE,cn),(GEOIP,CN,no-resolve),(IP-CIDR,10.0.0.0/8,no-resolve),(IP-CIDR,100.64.0.0/10,no-resolve),(IP-CIDR,127.0.0.0/8,no-resolve),(IP-CIDR,169.254.0.0/16,no-resolve),(IP-CIDR,172.16.0.0/12,no-resolve),(IP-CIDR,192.168.0.0/16,no-resolve),(IP-CIDR6,::1/128,no-resolve),(IP-CIDR6,fc00::/7,no-resolve),(IP-CIDR6,fe80::/10,no-resolve)))))),REJECT"
   ];
   const bypassRules = [
     "PROCESS-NAME,obs64.exe,DIRECT",
