@@ -4,16 +4,20 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import random
 import sys
+import threading
 import time
 from typing import Any
 import urllib.error
+from urllib.parse import urlparse
 import urllib.request
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -22,7 +26,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from build_modules import ROOT, TOWER_TMPL_FILE  # noqa: E402
 from ir import IP_BASED_TYPES, RuleIR, parse_upstream_content_detailed  # noqa: E402
-from profile import DEFAULT_PROFILE_FILE  # noqa: E402
+from profile import DEFAULT_PROFILE_FILE, raw_github_url_to_jsdelivr  # noqa: E402
 from router_sim import DEFAULT_UPSTREAM_CACHE  # noqa: E402
 import test_routing  # noqa: E402
 
@@ -32,12 +36,20 @@ DEFAULT_CASES_FILE = ROOT / "tests" / "routing_cases.yaml"
 # 使用 curl UA 避免 ruleset.skk.moe 对默认 Python-urllib UA 返回 403
 HTTP_USER_AGENT = "curl/8.7.1"
 DEFAULT_TIMEOUT = 20
-DEFAULT_RETRIES = 2
+DEFAULT_RETRIES = 3
+DEFAULT_BACKOFF_BASE = 1.0
+DEFAULT_MAX_BACKOFF = 16.0
 DEFAULT_MAX_DROP_RATIO = 0.30
 DEFAULT_MAX_SPIKE_RATIO = 0.50
 DEFAULT_MIN_ABS_DELTA = 5
 DEFAULT_SMALL_SOURCE_THRESHOLD = 50
 DEFAULT_SMALL_MIN_ABS_DELTA = 10
+
+# 仅瞬时限流/网关故障允许退避重试与（针对 raw.githubusercontent.com 的）受控镜像回退；404/410/403 严禁回退
+TRANSIENT_HTTP_CODES: frozenset[int] = frozenset({429, 502, 503, 504})
+# 按主机名限制并发连接数，避免 raw.githubusercontent.com 触发 Fastly Backend.max_conn reached
+PER_HOST_CONCURRENCY: dict[str, int] = {"raw.githubusercontent.com": 2}
+DEFAULT_HOST_CONCURRENCY = 4
 
 CONTAMINATION_SIGNATURES: tuple[str, ...] = (
     "<!doctype",
@@ -60,6 +72,67 @@ CONTAMINATION_SIGNATURES: tuple[str, ...] = (
 )
 
 
+class HostConcurrencyLimiter:
+    """按目标主机名限制并发 HTTP 请求数（默认限制 raw.githubusercontent.com <= 2）。"""
+
+    def __init__(
+        self,
+        limits: Mapping[str, int] | None = None,
+        *,
+        default_limit: int = DEFAULT_HOST_CONCURRENCY,
+    ) -> None:
+        raw_limits = limits if limits is not None else PER_HOST_CONCURRENCY
+        self._limits = {k.lower(): max(1, int(v)) for k, v in raw_limits.items()}
+        self._default_limit = max(1, int(default_limit))
+        self._lock = threading.Lock()
+        self._sems: dict[str, threading.BoundedSemaphore] = {}
+
+    def limit_for(self, host: str) -> int:
+        return self._limits.get(host.lower(), self._default_limit)
+
+    def acquire_for_url(self, url: str) -> threading.BoundedSemaphore:
+        host = (urlparse(url).hostname or "").lower()
+        with self._lock:
+            sem = self._sems.get(host)
+            if sem is None:
+                sem = threading.BoundedSemaphore(self.limit_for(host))
+                self._sems[host] = sem
+        sem.acquire()
+        return sem
+
+
+DEFAULT_HOST_LIMITER = HostConcurrencyLimiter()
+
+
+def resolve_mirror_url(url: str) -> str | None:
+    """仅对 raw.githubusercontent.com 生成同路径 jsDelivr 镜像链接，其余域名一律返回 None。"""
+    host = (urlparse(url).hostname or "").lower()
+    if host != "raw.githubusercontent.com":
+        return None
+    mirror = raw_github_url_to_jsdelivr(url)
+    return mirror if mirror != url else None
+
+
+def _compute_backoff_delay(
+    attempt: int,
+    *,
+    backoff_base: float = DEFAULT_BACKOFF_BASE,
+    max_backoff: float = DEFAULT_MAX_BACKOFF,
+    retry_after: str | None = None,
+) -> float:
+    """计算带正向随机抖动（0 ~ 50%）的指数退避时长。"""
+    base_delay = min(max_backoff, max(0.0, backoff_base) * (2**attempt))
+    if retry_after:
+        try:
+            ra_val = float(retry_after.strip())
+            if ra_val > 0:
+                base_delay = min(max_backoff, max(base_delay, ra_val))
+        except ValueError:
+            pass
+    jitter = random.uniform(0.0, base_delay * 0.5)
+    return min(max_backoff, base_delay + jitter)
+
+
 @dataclass
 class UpstreamCheckResult:
     url: str
@@ -76,6 +149,8 @@ class UpstreamCheckResult:
     unrecognized_lines: int = 0
     status: str = "OK"  # "OK" | "DRIFT" | "CRITICAL"
     reason: str = ""
+    used_mirror: bool = False
+    mirror_url: str | None = None
 
 
 def extract_upstream_urls(ini_path: Path) -> list[str]:
@@ -296,43 +371,144 @@ def validate_upstream_bytes(
     )
 
 
+def _http_get_with_retry(
+    target_url: str,
+    *,
+    timeout: int,
+    retries: int,
+    backoff_base: float,
+    host_limiter: HostConcurrencyLimiter,
+    sleep_fn: Callable[[float], None],
+) -> tuple[int | None, bytes | None, str | None]:
+    """按主机并发限流执行 HTTP GET，仅对瞬时故障（429/502/503/504 与连接/读取超时）做指数退避重试。"""
+    last_err: str | None = None
+    http_status: int | None = None
+
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(
+            target_url,
+            headers={
+                "User-Agent": HTTP_USER_AGENT,
+                "Accept": "*/*",
+            },
+        )
+        retry_after: str | None = None
+        retryable = False
+        sem = host_limiter.acquire_for_url(target_url)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                http_status = getattr(resp, "status", resp.getcode())
+                body = resp.read()
+                if http_status == 200:
+                    return 200, body, None
+                last_err = f"HTTP {http_status}"
+                retryable = http_status in TRANSIENT_HTTP_CODES
+                if resp.headers is not None:
+                    retry_after = resp.headers.get("Retry-After")
+        except urllib.error.HTTPError as exc:
+            http_status = exc.code
+            last_err = f"HTTP {exc.code}: {exc.reason}"
+            retryable = exc.code in TRANSIENT_HTTP_CODES
+            if exc.headers is not None:
+                retry_after = exc.headers.get("Retry-After")
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            http_status = None
+            last_err = f"network error: {exc}"
+            retryable = True
+        finally:
+            sem.release()
+
+        # 非瞬时 HTTP 错误（如 404/410/403）立即终止，零无谓重试
+        if not retryable:
+            break
+        if attempt < retries:
+            delay = _compute_backoff_delay(
+                attempt,
+                backoff_base=backoff_base,
+                retry_after=retry_after,
+            )
+            sleep_fn(delay)
+
+    return http_status, None, last_err
+
+
 def fetch_and_parse_one(
     url: str,
     cache_dir: Path,
     *,
     timeout: int = DEFAULT_TIMEOUT,
     retries: int = DEFAULT_RETRIES,
+    backoff_base: float = DEFAULT_BACKOFF_BASE,
+    host_limiter: HostConcurrencyLimiter | None = None,
+    mirror_resolver: Callable[[str], str | None] = resolve_mirror_url,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> UpstreamCheckResult:
-    """抓取单个上游 URL，执行第 1 层（传输、全文件污染与 no-resolve 语义）检查并写入缓存。"""
+    """抓取单个上游 URL（按域名并发限流 + 瞬时故障指数退避 + 受控 jsDelivr 镜像回退），执行完整第 1 层熔断校验并写入缓存。"""
     label = short_label(url)
+    limiter = host_limiter if host_limiter is not None else DEFAULT_HOST_LIMITER
 
-    last_err: str | None = None
-    http_status: int | None = None
-    body: bytes | None = None
-
-    for attempt in range(retries + 1):
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": HTTP_USER_AGENT,
-                "Accept": "*/*",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                http_status = getattr(resp, "status", resp.getcode())
-                body = resp.read()
-                last_err = None
-                break
-        except urllib.error.HTTPError as exc:
-            http_status = exc.code
-            last_err = f"HTTP {exc.code}: {exc.reason}"
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            last_err = f"network error: {exc}"
-        if attempt < retries:
-            time.sleep(1.0 * (attempt + 1))
+    http_status, body, last_err = _http_get_with_retry(
+        url,
+        timeout=timeout,
+        retries=retries,
+        backoff_base=backoff_base,
+        host_limiter=limiter,
+        sleep_fn=sleep_fn,
+    )
 
     if last_err is not None or body is None:
+        # 受控镜像回退红线：仅当主源耗尽全部退避重试后仍返回瞬时 429/502/503/504 时才允许回退镜像；
+        # 遇到 HTTP 404/410/403 等非瞬时状态码严禁回退，防止 CDN 缓存掩盖上游删库或改名。
+        if http_status in TRANSIENT_HTTP_CODES:
+            mirror_url = mirror_resolver(url)
+            if mirror_url:
+                print(
+                    f"[FALLBACK_MIRROR] {label}: primary returned HTTP {http_status} "
+                    f"after {retries + 1} attempt(s); falling back to {mirror_url}"
+                )
+                m_status, m_body, m_err = _http_get_with_retry(
+                    mirror_url,
+                    timeout=timeout,
+                    retries=min(retries, 2),
+                    backoff_base=backoff_base,
+                    host_limiter=limiter,
+                    sleep_fn=sleep_fn,
+                )
+                if m_err is not None or m_body is None:
+                    return UpstreamCheckResult(
+                        url=url,
+                        short_name=label,
+                        http_status=m_status if m_status is not None else http_status,
+                        error=m_err or "mirror empty response",
+                        fmt="-",
+                        valid_rules=0,
+                        parsed_ir_rules=0,
+                        sha256="",
+                        cache_file=None,
+                        status="CRITICAL",
+                        reason=(
+                            f"primary {last_err}; mirror fallback ({mirror_url}) failed: "
+                            f"{m_err or 'empty response'}"
+                        ),
+                        used_mirror=True,
+                        mirror_url=mirror_url,
+                    )
+
+                mirror_res = validate_upstream_bytes(
+                    url,
+                    m_body,
+                    http_status=m_status,
+                    cache_dir=cache_dir,
+                    write_cache=True,
+                )
+                mirror_res.used_mirror = True
+                mirror_res.mirror_url = mirror_url
+                if mirror_res.status != "OK":
+                    mirror_res.reason = (
+                        f"mirror fallback ({mirror_url}) rejected: {mirror_res.reason}"
+                    )
+                return mirror_res
+
         return UpstreamCheckResult(
             url=url,
             short_name=label,
@@ -486,6 +662,8 @@ def render_markdown_report(
 
     for r in results:
         http_s = str(r.http_status) if r.http_status is not None else "ERR"
+        if r.used_mirror:
+            http_s = f"{http_s} (mirror)"
         base_s = str(r.baseline_rules) if r.baseline_rules is not None else "-"
         if r.delta_ratio is None:
             delta_s = "-"
@@ -616,6 +794,7 @@ def main(argv: list[str] | None = None) -> int:
                 "format": r.fmt,
                 "valid_rules": r.valid_rules,
                 "status": r.status,
+                "used_mirror": r.used_mirror,
             }
             for r in results
         },
@@ -652,10 +831,11 @@ def main(argv: list[str] | None = None) -> int:
 
     for r in results:
         delta_s = f" ({r.delta_ratio:+.1%})" if r.delta_ratio is not None else ""
+        mirror_s = " [FALLBACK_MIRROR]" if r.used_mirror else ""
         note = f" - {r.reason}" if r.reason else ""
         print(
             f"[{r.status:8s}] {r.short_name:34s} http={r.http_status} "
-            f"fmt={r.fmt:12s} rules={r.valid_rules:6d}{delta_s}{note}"
+            f"fmt={r.fmt:12s} rules={r.valid_rules:6d}{delta_s}{mirror_s}{note}"
         )
     print(
         f"Upstream check summary: {ok_cnt}/{len(results)} OK, "
