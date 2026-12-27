@@ -1,7 +1,8 @@
 # Auto-generated from source/security-source.yaml. DO NOT EDIT DIRECTLY.
-name: 安全 DNS 与防白屏底座（大陆弱网零泄露版）
-description: DoH+DoT 竞速，国内 AI/网盘/苹果与微软 CDN 本地加密解析，未知海外域经代理防泄露，银行/政务绕过隧道
-author: Custom
+# Egern Profile/界面必核项（模块规范不包含顶层隧道与协议开关）：ipv6: true / block_quic: true / include_all_networks: true / include_apns: true / include_local_networks: false / include_cellular_services: false
+name: "安全 DNS 与防白屏底座（大陆弱网零泄露版）"
+description: "DoH+DoT 竞速，APNs 强制海外加密解析与 MITM 排除，苹果本地 DNS 缩窄防误伤，银行/政务绕过隧道"
+author: "Custom"
 
 bypass_tunnel_proxy:
   - "*.ccb.com"
@@ -22,6 +23,8 @@ bypass_tunnel_proxy:
   - "*.cmpassport.com"
   - "*.id6.me"
   - "*.wostore.cn"
+  - "captive.apple.com"
+  - "connectivitycheck.gstatic.com"
 
 real_ip_domains:
   - "*.lan"
@@ -60,6 +63,11 @@ real_ip_domains:
   - "stun.qq.com"
   - "stun.weixin.qq.com"
 
+mitm:
+  hostnames:
+    excludes:
+      - "*.push.apple.com"
+
 dns:
   bootstrap:
     - 223.5.5.5
@@ -79,32 +87,38 @@ dns:
       - https://8.8.8.8/dns-query
       - tls://1.1.1.1
   forward:
+    - domain_suffix:
+        match: "push.apple.com"
+        value: proxy_doh
+    - domain_suffix:
+        match: "push-apple.com.akadns.net"
+        value: proxy_doh
     - domain:
         match: "captive.apple.com"
         value: system
     - domain:
         match: "connectivitycheck.gstatic.com"
         value: system
-    - domain_wildcard:
-        match: "*.cmpassport.com"
+    - domain_suffix:
+        match: "cmpassport.com"
         value: system
-    - domain_wildcard:
-        match: "*.id6.me"
+    - domain_suffix:
+        match: "id6.me"
         value: system
-    - domain_wildcard:
-        match: "*.wostore.cn"
+    - domain_suffix:
+        match: "wostore.cn"
         value: system
-    - domain_wildcard:
-        match: "*.lan"
+    - domain_suffix:
+        match: "lan"
         value: system
-    - domain_wildcard:
-        match: "*.local"
+    - domain_suffix:
+        match: "local"
         value: system
-    - domain_wildcard:
-        match: "*.internal"
+    - domain_suffix:
+        match: "internal"
         value: system
-    - domain_wildcard:
-        match: "*.home.arpa"
+    - domain_suffix:
+        match: "home.arpa"
         value: system
     - domain:
         match: "stun.qq.com"
@@ -115,11 +129,11 @@ dns:
     - domain:
         match: "localhost.ptlogin2.qq.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.msftconnecttest.com"
+    - domain_suffix:
+        match: "msftconnecttest.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.msftncsi.com"
+    - domain_suffix:
+        match: "msftncsi.com"
         value: cn_doh
     - domain_wildcard:
         match: "time.*.com"
@@ -133,206 +147,209 @@ dns:
     - domain_wildcard:
         match: "ntp.*.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.ntp.org.cn"
+    - domain_suffix:
+        match: "ntp.org.cn"
         value: cn_doh
     - domain:
         match: "pool.ntp.org"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.apple.com"
+    - domain_suffix:
+        match: "icloud.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.icloud.com"
+    - domain:
+        match: "updates.cdn-apple.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.icloud-content.com"
+    - domain:
+        match: "itunes.apple.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.apple-cloudkit.com"
+    - domain_suffix:
+        match: "icloud-content.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.mzstatic.com"
+    - domain_suffix:
+        match: "apple-cloudkit.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.aaplimg.com"
+    - domain_suffix:
+        match: "mzstatic.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.cdn-apple.com"
+    - domain_suffix:
+        match: "aaplimg.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.windowsupdate.com"
+    - domain_suffix:
+        match: "cdn-apple.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.msedge.net"
+    - domain_suffix:
+        match: "windowsupdate.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.sfx.ms"
+    - domain_suffix:
+        match: "msedge.net"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.steamcontent.com"
+    - domain_suffix:
+        match: "sfx.ms"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.steamserver.net"
+    - domain_suffix:
+        match: "steamcontent.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.dl.steam.clngaa.com"
+    - domain_suffix:
+        match: "steamserver.net"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.dl.steam.ksyna.com"
+    - domain_suffix:
+        match: "dl.steam.clngaa.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.cn"
+    - domain_suffix:
+        match: "dl.steam.ksyna.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.ccb.com"
+    - domain_suffix:
+        match: "cn"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.abcchina.com"
+    - domain_suffix:
+        match: "ccb.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.cmbchina.com"
+    - domain_suffix:
+        match: "abcchina.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.95516.com"
+    - domain_suffix:
+        match: "cmbchina.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.bankcomm.com"
+    - domain_suffix:
+        match: "95516.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.psbc.com"
+    - domain_suffix:
+        match: "bankcomm.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.pingan.com"
+    - domain_suffix:
+        match: "psbc.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.citicbank.com"
+    - domain_suffix:
+        match: "pingan.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.deepseek.com"
+    - domain_suffix:
+        match: "citicbank.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.doubao.com"
+    - domain_suffix:
+        match: "deepseek.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.kimi.com"
+    - domain_suffix:
+        match: "doubao.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.tongyi.com"
+    - domain_suffix:
+        match: "kimi.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.qianwen.com"
+    - domain_suffix:
+        match: "tongyi.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.minimax.chat"
+    - domain_suffix:
+        match: "qianwen.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.hailuoai.com"
+    - domain_suffix:
+        match: "minimax.chat"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.alipan.com"
+    - domain_suffix:
+        match: "hailuoai.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.aliyundrive.com"
+    - domain_suffix:
+        match: "alipan.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.123pan.com"
+    - domain_suffix:
+        match: "aliyundrive.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.115.com"
+    - domain_suffix:
+        match: "123pan.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.115cdn.net"
+    - domain_suffix:
+        match: "115.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.baidupcs.com"
+    - domain_suffix:
+        match: "115cdn.net"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.xiaohongshu.com"
+    - domain_suffix:
+        match: "baidupcs.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.xhscdn.com"
+    - domain_suffix:
+        match: "xiaohongshu.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.weibo.com"
+    - domain_suffix:
+        match: "xhscdn.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.zhihu.com"
+    - domain_suffix:
+        match: "weibo.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.meituan.com"
+    - domain_suffix:
+        match: "zhihu.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.dianping.com"
+    - domain_suffix:
+        match: "meituan.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.amap.com"
+    - domain_suffix:
+        match: "dianping.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.didiglobal.com"
+    - domain_suffix:
+        match: "amap.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.xiaojukeji.com"
+    - domain_suffix:
+        match: "didiglobal.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.douyin.com"
+    - domain_suffix:
+        match: "xiaojukeji.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.douyincdn.com"
+    - domain_suffix:
+        match: "douyin.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.douyinpic.com"
+    - domain_suffix:
+        match: "douyincdn.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.douyinstatic.com"
+    - domain_suffix:
+        match: "douyinpic.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.douyinvod.com"
+    - domain_suffix:
+        match: "douyinstatic.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.douyinec.com"
+    - domain_suffix:
+        match: "douyinvod.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.jinritemai.com"
+    - domain_suffix:
+        match: "douyinec.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.ecombdapi.com"
+    - domain_suffix:
+        match: "jinritemai.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.ecombdimg.com"
+    - domain_suffix:
+        match: "ecombdapi.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.ecombdstatic.com"
+    - domain_suffix:
+        match: "ecombdimg.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.zijieapi.com"
+    - domain_suffix:
+        match: "ecombdstatic.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.snssdk.com"
+    - domain_suffix:
+        match: "zijieapi.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.amemv.com"
+    - domain_suffix:
+        match: "snssdk.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.pstatp.com"
+    - domain_suffix:
+        match: "amemv.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.byteimg.com"
+    - domain_suffix:
+        match: "pstatp.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.bytegecko.com"
+    - domain_suffix:
+        match: "byteimg.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.bytegoofy.com"
+    - domain_suffix:
+        match: "bytegecko.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.bytedance.com"
+    - domain_suffix:
+        match: "bytegoofy.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.qishui.com"
+    - domain_suffix:
+        match: "bytedance.com"
         value: cn_doh
-    - domain_wildcard:
-        match: "*.ndcpp.com"
+    - domain_suffix:
+        match: "qishui.com"
+        value: cn_doh
+    - domain_suffix:
+        match: "ndcpp.com"
         value: cn_doh
     - proxy_rule_set:
         match: https://ruleset.skk.moe/Clash/non_ip/domestic.txt

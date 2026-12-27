@@ -1,0 +1,208 @@
+name: Upstream 20-Source Drift Watch & Online Routing Regression
+
+on:
+  schedule:
+    # 每周一 00:00 UTC（北京时间每周一 08:00）
+    - cron: "0 0 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    name: Upstream 3-Layer Circuit Breaker & Online Regression
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pyyaml
+
+      - name: Layer 1 & 2 - Fetch 20 upstreams and verify contamination / volume drift
+        id: upstream
+        run: |
+          set +e
+          python3 scripts/check_upstream.py \
+            --ini subconverter/tower-main.ini.tmpl \
+            --cache-dir .cache/upstream \
+            --baseline tests/upstream_baseline.json \
+            --markdown-summary upstream_report.md
+          EC=$?
+          echo "exit_code=${EC}" >> "${GITHUB_OUTPUT}"
+          exit 0
+
+      - name: Layer 3 - Run online & bundled semantic routing equivalence regression
+        id: routing
+        env:
+          UPSTREAM_EC: ${{ steps.upstream.outputs.exit_code }}
+        run: |
+          set +e
+          if [ ! -f .cache/upstream/index.json ]; then
+            echo "exit_code=1" >> "${GITHUB_OUTPUT}"
+            {
+              echo ""
+              echo "## 第 3 层：在线分流回归（跳过）"
+              echo "- 未生成上游缓存索引 \`.cache/upstream/index.json\`，跳过在线回归。"
+            } >> upstream_report.md
+            exit 0
+          fi
+
+          MISSING=$(python3 -c '
+          import json
+          from pathlib import Path
+          doc = json.loads(Path(".cache/upstream/index.json").read_text(encoding="utf-8"))
+          bad = [u for u, v in doc.get("urls", {}).items() if not v.get("file")]
+          print(len(bad))
+          ')
+          if [ "${MISSING}" -gt 0 ]; then
+            echo "exit_code=1" >> "${GITHUB_OUTPUT}"
+            {
+              echo ""
+              echo "## 第 3 层：在线分流回归（熔断跳过）"
+              echo "- 存在 ${MISSING} 个上游源在第 1 层触发 CRITICAL 熔断，跳过在线规则组装。"
+            } >> upstream_report.md
+            exit 0
+          fi
+
+          python3 scripts/test_routing.py \
+            --cases tests/routing_cases.yaml \
+            --mode online \
+            --upstream-cache .cache/upstream \
+            > routing_online.log 2>&1
+          REC=$?
+
+          BUNDLE_NOTE="跳过（Layer 1/2 存在漂移或异常）"
+          if [ "${REC}" -eq 0 ] && [ "${UPSTREAM_EC}" -eq 0 ]; then
+            rm -rf /tmp/watch-rulesets
+            python3 scripts/bundle_upstreams.py \
+              --tmpl subconverter/tower-main.ini.tmpl \
+              --from-cache .cache/upstream \
+              --baseline tests/upstream_baseline.json \
+              --out-dir /tmp/watch-rulesets \
+              >> routing_online.log 2>&1
+            B_EC=$?
+            if [ "${B_EC}" -eq 0 ]; then
+              python3 scripts/test_routing.py \
+                --cases tests/routing_cases.yaml \
+                --mode bundle \
+                --bundle-dir /tmp/watch-rulesets \
+                >> routing_online.log 2>&1
+              B_REC=$?
+              if [ "${B_REC}" -eq 0 ]; then
+                BUNDLE_NOTE="✅ PASS（20 -> 16 预聚合桶 288 组等效）"
+              else
+                REC=1
+                BUNDLE_NOTE="🚨 FAIL (bundle routing exit=${B_REC})"
+              fi
+            else
+              REC=1
+              BUNDLE_NOTE="🚨 FAIL (bundle build exit=${B_EC})"
+            fi
+            rm -rf /tmp/watch-rulesets
+          fi
+
+          echo "exit_code=${REC}" >> "${GITHUB_OUTPUT}"
+          cat routing_online.log
+
+          {
+            echo ""
+            echo "## 第 3 层：在线分流与预聚合等效回归"
+            if [ "${REC}" -eq 0 ]; then
+              echo "- 在线 20 源（\`--mode online\`）：✅ PASS"
+            else
+              echo "- 在线 20 源（\`--mode online\`）：🚨 FAIL (exit=${REC})"
+            fi
+            echo "- 缓存 16 桶预聚合（\`--mode bundle\`）：${BUNDLE_NOTE}"
+            echo ""
+            echo '```text'
+            tail -n 45 routing_online.log
+            echo '```'
+          } >> upstream_report.md
+          exit 0
+
+      - name: Publish Markdown summary to Step Summary
+        run: |
+          if [ -f upstream_report.md ]; then
+            cat upstream_report.md >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Anti-spam GitHub Issue alert / auto-recovery & optional Telegram notify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_EC: ${{ steps.upstream.outputs.exit_code }}
+          ROUTING_EC: ${{ steps.routing.outputs.exit_code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          LABEL="upstream-drift"
+          ISSUES_AVAILABLE="true"
+          OPEN_ISSUE=""
+
+          if ! OPEN_ISSUE=$(gh issue list \
+            --label "${LABEL}" \
+            --state open \
+            --limit 1 \
+            --json number \
+            --jq '.[0].number // empty' 2>/dev/null); then
+            ISSUES_AVAILABLE="false"
+            OPEN_ISSUE=""
+            echo "WARN: GitHub Issues disabled or unavailable on this repository; falling back to Step Summary / Telegram alert."
+          else
+            gh label create "${LABEL}" \
+              --color "D93F0B" \
+              --description "Upstream ruleset drift or online routing regression alert" \
+              2>/dev/null || true
+          fi
+
+          if [ "${UPSTREAM_EC}" -ne 0 ] || [ "${ROUTING_EC}" -ne 0 ]; then
+            if [ "${ISSUES_AVAILABLE}" = "true" ]; then
+              {
+                echo "⚠ **上游巡检触发熔断告警**"
+                echo ""
+                echo "- Workflow Run: ${RUN_URL}"
+                echo "- Layer 1/2 退出码: \`${UPSTREAM_EC}\` | Layer 3 在线回归退出码: \`${ROUTING_EC}\`"
+                echo ""
+                cat upstream_report.md
+              } > issue_body.md
+
+              if [ -n "${OPEN_ISSUE}" ]; then
+                gh issue comment "${OPEN_ISSUE}" --body-file issue_body.md \
+                  && echo "Updated existing alert issue #${OPEN_ISSUE}" \
+                  || echo "WARN: Failed to comment on issue #${OPEN_ISSUE}; continuing to Telegram notify."
+              else
+                gh issue create \
+                  --label "${LABEL}" \
+                  --title "[Upstream Drift] 上游规则源漂移或在线分流回归异常" \
+                  --body-file issue_body.md \
+                  && echo "Created new alert issue with label ${LABEL}" \
+                  || echo "WARN: Failed to create alert issue; continuing to Telegram notify."
+              fi
+            fi
+
+            if [ -n "${TG_BOT_TOKEN}" ] && [ -n "${TG_CHAT_ID}" ]; then
+              TG_MSG=$(printf '🚨 [net-profiles] 上游规则源巡检异常\nLayer1/2 exit=%s, Online routing exit=%s\n详情: %s' \
+                "${UPSTREAM_EC}" "${ROUTING_EC}" "${RUN_URL}")
+              curl -fsS -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+                --data-urlencode "chat_id=${TG_CHAT_ID}" \
+                --data-urlencode "text=${TG_MSG}" >/dev/null || true
+            fi
+
+            exit 1
+          else
+            if [ "${ISSUES_AVAILABLE}" = "true" ] && [ -n "${OPEN_ISSUE}" ]; then
+              printf '✅ 上游 20 源巡检与在线分流回归均已恢复正常，自动关闭本告警。\n\nRun: %s\n' "${RUN_URL}" > recovery_body.md
+              gh issue comment "${OPEN_ISSUE}" --body-file recovery_body.md || true
+              gh issue close "${OPEN_ISSUE}" --reason completed || true
+              echo "Closed recovered alert issue #${OPEN_ISSUE}"
+            fi
+          fi

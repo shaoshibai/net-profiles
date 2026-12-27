@@ -1,82 +1,675 @@
-name: Build Client Security Modules & Sync Tower INI
+name: Build Client Security Modules, Compile MRS & Publish Release
 
 on:
   push:
     branches:
       - main
+      - ai-sandbox
     paths:
+      - "profile.yaml"
+      - "README.md"
       - "source/security-source.yaml"
-      - "scripts/build_modules.py"
+      - "rules/apns.list"
+      - "scripts/*.py"
+      - "subconverter/tower-main.ini"
+      - "subconverter/tower-main.ini.tmpl"
+      - "tests/**"
+      - ".github/workflows/build-modules.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "profile.yaml"
+      - "README.md"
+      - "source/security-source.yaml"
+      - "rules/apns.list"
+      - "scripts/*.py"
+      - "subconverter/tower-main.ini"
+      - "subconverter/tower-main.ini.tmpl"
+      - "tests/**"
+      - ".github/workflows/build-modules.yml"
+  schedule:
+    # 每日 02:00 UTC（北京时间 10:00）拉取上游 20 源并按需原子保鲜 release 分支规则桶（仅 main 分支运行，受同一并发锁保护）
+    - cron: "0 2 * * *"
   workflow_dispatch:
+    inputs:
+      refresh_release:
+        description: "触发一次上游 20 源熔断拉取并按需原子刷新 release 分支（仅 main 分支生效）"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  build:
+  gate-and-build:
+    name: Static Gate, Routing Regression, MRS Build & Kernel Smoke
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
       - name: Install dependencies
         run: pip install pyyaml
 
-      - name: Generate modules and sync tower-main.ini
-        run: python3 scripts/build_modules.py
+      - name: P0 Static rule compiler & dialect gate (strict)
+        run: python3 scripts/build_modules.py --check-only --strict
 
-      - name: Validate YAML, Tower INI and Desktop JS override
+      - name: P0 Declarative 5-tier routing regression tests (offline stub)
+        run: python3 scripts/test_routing.py --cases tests/routing_cases.yaml --mode stub
+
+      - name: Offline stub upstream bundle equivalence gate (20 -> 16 buckets)
         run: |
-          python3 -c "
+          set -euo pipefail
+          rm -rf /tmp/stub-rulesets
+          python3 scripts/bundle_upstreams.py \
+            --tmpl subconverter/tower-main.ini.tmpl \
+            --offline-stub tests/upstream_stubs.yaml \
+            --out-dir /tmp/stub-rulesets
+          python3 scripts/test_routing.py \
+            --cases tests/routing_cases.yaml \
+            --mode bundle \
+            --bundle-dir /tmp/stub-rulesets
+          rm -rf /tmp/stub-rulesets
+
+      - name: Audit destructive & edge regression unit tests
+        run: python3 -m unittest -v tests/test_audit_regressions.py
+
+      # pull_request 与非 main 分支严格阻断过期产物；直接 push 到 main 时交由下游 sync-main-compat 自动回写，解开网页端只改 profile.yaml 的死锁
+      - name: P2 Workspace artifact sync gate (tower-main.ini & 11 modules)
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        run: python3 scripts/build_modules.py --check-sync
+
+      - name: P2 Deterministic README sync gate
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        run: python3 scripts/render_readme.py --profile profile.yaml --check
+
+      - name: P2 Fork de-personalization smoke gate
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/fork-smoke
+          python3 scripts/build_modules.py \
+            --profile tests/fixtures/fork_profile.yaml \
+            --dist-dir /tmp/fork-smoke \
+            --release-ref release \
+            --emit-mrs-src /tmp/fork-smoke/.mrs-src \
+            --strict
+          python3 scripts/test_routing.py \
+            --profile tests/fixtures/fork_profile.yaml \
+            --cases tests/routing_cases.yaml \
+            --mode stub
+          python3 -c '
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "scripts")
+          from profile import load_profile, verify_fork_isolation
+
+          default_prof, _ = load_profile("profile.yaml", raise_on_error=True)
+          fork_prof, _ = load_profile("tests/fixtures/fork_profile.yaml", raise_on_error=True)
+          errors = verify_fork_isolation(Path("/tmp/fork-smoke"), default_prof, fork_prof)
+          if errors:
+              for err in errors:
+                  print(f"ERROR: {err}", file=sys.stderr)
+              sys.exit(1)
+          print("Fork smoke scan PASSED: 0 residual personal tokens or U+FE0F characters.")
+          '
+          rm -rf /tmp/fork-smoke
+
+      - name: Assemble self-contained dist/ and export .mrs sources
+        run: |
+          python3 scripts/build_modules.py \
+            --dist-dir dist \
+            --release-ref release \
+            --emit-mrs-src dist/.mrs-src
+
+      - name: Download pinned Mihomo Linux amd64 binary & verify SHA-256
+        run: |
+          set -euo pipefail
+          MIHOMO_VERSION="v1.19.36"
+          MIHOMO_SHA256="fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69"
+          ASSET_URL="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-amd64-compatible-${MIHOMO_VERSION}.gz"
+          curl -fsSL "${ASSET_URL}" -o /tmp/mihomo.gz
+          echo "${MIHOMO_SHA256}  /tmp/mihomo.gz" | sha256sum -c -
+          gunzip -f /tmp/mihomo.gz
+          chmod +x /tmp/mihomo
+          /tmp/mihomo -v
+
+      - name: Compile .mrs binary rulesets & finalize dist/manifest.json
+        run: |
+          set -euo pipefail
+          python3 scripts/compile_mrs.py \
+            --src-dir dist/.mrs-src \
+            --out-dir dist/mrs \
+            --mihomo-bin /tmp/mihomo \
+            --dist-dir dist
+          rm -rf dist/.mrs-src
+
+      - name: Mihomo real kernel smoke test (dynamic smoke config + .mrs + merged overrides)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mihomo-home
+          cp -r dist/rules /tmp/mihomo-home/rules
+          cp -r dist/mrs /tmp/mihomo-home/mrs
+
+          # 1. 由当前 profile.yaml 动态生成冒烟配置，真内核校验 rules/apns.list 与全部二进制 mrs/*.mrs
+          python3 scripts/build_modules.py \
+            --profile profile.yaml \
+            --emit-mihomo-smoke /tmp/mihomo-smoke.yaml
+          /tmp/mihomo -d /tmp/mihomo-home -t -f /tmp/mihomo-smoke.yaml
+
+          # 2. 合并 dist 下的 security-override.yaml 与 apns-guard.yaml 执行真内核语法校验
+          python3 -c '
           import yaml
           from pathlib import Path
 
+          base = yaml.safe_load(Path("/tmp/mihomo-smoke.yaml").read_text(encoding="utf-8"))
+          sec = yaml.safe_load(Path("dist/modules/mihomo/security-override.yaml").read_text(encoding="utf-8"))
+          apns = yaml.safe_load(Path("dist/modules/mihomo/apns-guard.yaml").read_text(encoding="utf-8"))
+
+          merged = dict(base)
+          for k, v in sec.items():
+              if k != "+rules":
+                  merged[k] = v
+          merged["rules"] = (
+              list(apns.get("+rules", []))
+              + list(sec.get("+rules", []))
+              + list(base.get("rules", []))
+          )
+          Path("/tmp/mihomo-merged-smoke.yaml").write_text(
+              yaml.safe_dump(merged, allow_unicode=True, sort_keys=False),
+              encoding="utf-8",
+          )
+          '
+          /tmp/mihomo -d /tmp/mihomo-home -t -f /tmp/mihomo-merged-smoke.yaml
+
+      - name: Validate dist YAML, INI, manifest.json and Desktop JS override
+        run: |
+          python3 -c "
+          import json, yaml
+          from pathlib import Path
+
           for f in [
-              'modules/egern/security-base.yaml',
-              'modules/mihomo/security-override.yaml',
-              'modules/stash/security-base.stoverride',
+              'profile.yaml',
+              'tests/fixtures/fork_profile.yaml',
+              'dist/modules/egern/security-base.yaml',
+              'dist/modules/egern/apns-guard.yaml',
+              'dist/modules/mihomo/security-override.yaml',
+              'dist/modules/mihomo/apns-guard.yaml',
+              'dist/modules/stash/security-base.stoverride',
+              'dist/modules/stash/apns-guard.stoverride',
+              'tests/upstream_stubs.yaml',
+              'tests/routing_cases.yaml',
+              'tests/mihomo_smoke_config.yaml',
+              '/tmp/mihomo-smoke.yaml',
           ]:
               with open(f, 'r', encoding='utf-8') as fh:
                   yaml.safe_load(fh)
               print('YAML valid:', f)
 
-          ini = Path('subconverter/tower-main.ini').read_text(encoding='utf-8')
-          assert '; >>> AUTO-SYNC:BANK-AND-CARRIER:START <<<' in ini
-          assert '; >>> AUTO-SYNC:BANK-AND-CARRIER:END <<<' in ini
-          assert 'ruleset=🎯 全球直连,[]DOMAIN-SUFFIX,cmpassport.com' in ini
-          assert 'ruleset=🎯 全球直连,[]DOMAIN-SUFFIX,deepseek.com' in ini
-          print('Tower INI valid: subconverter/tower-main.ini')
+          manifest = json.loads(Path('dist/manifest.json').read_text(encoding='utf-8'))
+          paths = {a['path'] for a in manifest['artifacts']}
+          assert 'mrs/apns-domain.mrs' in paths and 'mrs/apns-ipcidr.mrs' in paths
+          assert 'mrs/security-direct-domain.mrs' in paths and 'mrs/security-direct-ipcidr.mrs' in paths
+          assert not any('.mrs-src' in p for p in paths)
+          print('Manifest valid:', len(paths), 'artifacts')
+
+          ini = Path('dist/subconverter/tower-main.ini').read_text(encoding='utf-8')
+          for marker in [
+              '; >>> AUTO-SYNC:APNS:START <<<',
+              '; >>> AUTO-SYNC:APNS:END <<<',
+              '; >>> AUTO-SYNC:BANK-AND-CARRIER:START <<<',
+              '; >>> AUTO-SYNC:BANK-AND-CARRIER:END <<<',
+          ]:
+              assert marker in ini, f'Missing marker: {marker}'
+          print('Tower INI valid: dist/subconverter/tower-main.ini')
           "
-          node -e '
+          APNS_POLICY=$(python3 -c 'import yaml; print(yaml.safe_load(open("profile.yaml", encoding="utf-8"))["policies"]["apns"])')
+          APNS_POLICY="${APNS_POLICY}" node -e '
             const fs = require("fs");
             const vm = require("vm");
-            const code = fs.readFileSync("modules/mihomo/desktop-override.js", "utf8");
+            const apnsPolicy = process.env.APNS_POLICY;
+            const code = fs.readFileSync("dist/modules/mihomo/desktop-override.js", "utf8");
             const ctx = {};
             vm.createContext(ctx);
             vm.runInContext(code, ctx);
-            const out = ctx.main({ rules: ["MATCH,DIRECT"] });
-            if (!out.dns || !out.dns.enable) throw new Error("DNS missing");
-            if (!out.dns["nameserver-policy"]["+.cn"]) throw new Error("+.cn policy missing");
-            if (!out.tun || !out.tun["route-exclude-address"].includes("192.168.0.0/16")) {
-              throw new Error("TUN exclude missing");
+            const out1 = ctx.main({ "proxy-groups": [{ name: apnsPolicy }], rules: ["MATCH,DIRECT"] });
+            if (!out1.ipv6 || !out1.dns || out1.dns.ipv6 !== false) throw new Error("DNS/IPv6 invalid");
+            if (!out1.rules.includes("DOMAIN-SUFFIX,push.apple.com," + apnsPolicy)) throw new Error("APNs rule missing");
+            if (!out1.rules.some((r) => r.startsWith("AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((OR,((GEOSITE,cn),(GEOIP,CN,no-resolve),") && r.endsWith(",REJECT"))) {
+              throw new Error("QUIC block missing");
             }
-            if (!out.rules[0].startsWith("PROCESS-NAME,")) throw new Error("Process bypass missing");
-            console.log("JS override valid: modules/mihomo/desktop-override.js (" + out.rules.length + " rules)");
+            const out2 = ctx.main({ "proxy-groups": [{ name: "PROXY" }], rules: ["MATCH,DIRECT"] });
+            if (!out2.rules.includes("DOMAIN-SUFFIX,push.apple.com,PROXY")) throw new Error("PROXY fallback failed");
+            console.log("JS override valid: dist/modules/mihomo/desktop-override.js (" + out1.rules.length + " rules)");
           '
 
-      - name: Commit and push generated files
+      # 非 main 分支与 PR 直接在此上传预览产物；push 到 main / 定时刷新 release 时改由下游发布 job 基于最终产物统一上传，避免 Artifact 覆盖或 commit 漂移
+      - name: Upload dist/ preview artifact (7-day retention)
+        if: (github.event_name != 'push' || github.ref != 'refs/heads/main') && github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && inputs.refresh_release == true)
+        uses: actions/upload-artifact@v6
+        with:
+          name: net-profiles-dist
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  # 双轨过渡兼容与自动同步：当推入 main 分支时自动重建 modules/、tower-main.ini 与 README.md，再串行放行 publish-release
+  sync-main-compat:
+    name: Sync Legacy Main Artifacts & README (Dual-Track Transition)
+    runs-on: ubuntu-latest
+    needs: gate-and-build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    outputs:
+      synced_sha: ${{ steps.sync.outputs.synced_sha }}
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v6
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pyyaml
+
+      - name: Regenerate workspace modules, tower-main.ini and README.md
         run: |
+          python3 scripts/build_modules.py
+          python3 scripts/render_readme.py --profile profile.yaml --write
+
+      - name: Commit and push main compatibility sync
+        id: sync
+        run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add modules/ subconverter/tower-main.ini
+          git add modules/ subconverter/tower-main.ini README.md
           if git diff --cached --quiet; then
-            echo "No changes to commit."
+            echo "No compatibility changes to commit on main."
           else
-            git commit -m "chore(sync): auto-update 6 modules and tower-main.ini [skip ci]"
-            git push
+            git commit -m "chore(sync): auto-update 11 modules, tower-main.ini and README [skip ci]"
+            git push origin HEAD:refs/heads/main
           fi
+          echo "synced_sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+
+  # 严格串行发布锁：仅 main 分支 push 且在 gate-and-build + sync-main-compat 均完成后，显式检出回写后的最新 synced_sha，经 20 源熔断聚合与 288 组等效校验后原子发布 release 分支与日期 Tag
+  publish-release:
+    name: Publish Clean dist/ (with Bundled Upstreams) to release Branch & Tag
+    runs-on: ubuntu-latest
+    needs:
+      - gate-and-build
+      - sync-main-compat
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout synced main commit (post-compat-sync HEAD)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.sync-main-compat.outputs.synced_sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pyyaml
+
+      - name: Download pinned Mihomo Linux amd64 binary & verify SHA-256
+        run: |
+          set -euo pipefail
+          MIHOMO_VERSION="v1.19.36"
+          MIHOMO_SHA256="fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69"
+          ASSET_URL="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-amd64-compatible-${MIHOMO_VERSION}.gz"
+          curl -fsSL "${ASSET_URL}" -o /tmp/mihomo.gz
+          echo "${MIHOMO_SHA256}  /tmp/mihomo.gz" | sha256sum -c -
+          gunzip -f /tmp/mihomo.gz
+          chmod +x /tmp/mihomo
+
+      - name: Build release dist/, bundle verified 20->16 upstreams & verify equivalence
+        env:
+          EXPECTED_SHA: ${{ needs.sync-main-compat.outputs.synced_sha }}
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          test -n "${EXPECTED_SHA}"
+          test "${ACTUAL_SHA}" = "${EXPECTED_SHA}"
+
+          rm -rf /tmp/release-dist /tmp/upstream-cache /tmp/bundle-report.md
+          python3 scripts/build_modules.py \
+            --dist-dir /tmp/release-dist \
+            --release-ref release \
+            --emit-mrs-src /tmp/release-dist/.mrs-src \
+            --strict
+          python3 scripts/compile_mrs.py \
+            --src-dir /tmp/release-dist/.mrs-src \
+            --out-dir /tmp/release-dist/mrs \
+            --mihomo-bin /tmp/mihomo \
+            --dist-dir /tmp/release-dist
+          python3 scripts/bundle_upstreams.py \
+            --tmpl subconverter/tower-main.ini.tmpl \
+            --out-dir /tmp/release-dist/rulesets \
+            --cache-dir /tmp/upstream-cache \
+            --baseline tests/upstream_baseline.json \
+            --dist-dir /tmp/release-dist \
+            --markdown-summary /tmp/bundle-report.md
+
+          # 双路 288 组路由等效性校验：真实 20 源在线快照 + 真实 16 桶预聚合产物必须 100% PASS
+          python3 scripts/test_routing.py \
+            --profile profile.yaml \
+            --cases tests/routing_cases.yaml \
+            --mode online \
+            --upstream-cache /tmp/upstream-cache
+          python3 scripts/test_routing.py \
+            --profile profile.yaml \
+            --cases tests/routing_cases.yaml \
+            --mode bundle \
+            --ini /tmp/release-dist/subconverter/tower-main.ini \
+            --bundle-dir /tmp/release-dist/rulesets
+
+          rm -rf /tmp/release-dist/.mrs-src /tmp/release-dist/.bundle-meta.json
+
+          python3 -c '
+          import json, os
+          from pathlib import Path
+          doc = json.loads(Path("/tmp/release-dist/manifest.json").read_text(encoding="utf-8"))
+          assert doc["source_commit"] == os.environ["EXPECTED_SHA"], (
+              f"source_commit mismatch: {doc[\"source_commit\"]} != {os.environ[\"EXPECTED_SHA\"]}"
+          )
+          arts = doc["artifacts"]
+          paths = {a["path"] for a in arts}
+          bundled = [a for a in arts if a.get("category") == "bundled_ruleset"]
+          assert len(bundled) == 16, f"expected 16 bundled rulesets, got {len(bundled)}"
+          assert all(a.get("rule_count", 0) > 0 and a.get("bytes", 0) > 0 for a in bundled)
+          assert not any(p.startswith(".") or "/." in p for p in paths)
+          print(f"Release manifest verified: {len(arts)} artifacts (16 bundled rulesets + 4 mrs)")
+          '
+
+      - name: Append upstream bundle summary to Step Summary
+        if: always()
+        run: |
+          if [ -f /tmp/bundle-report.md ]; then
+            cat /tmp/bundle-report.md >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Upload aligned release dist/ artifact (7-day retention)
+        uses: actions/upload-artifact@v6
+        with:
+          name: net-profiles-dist
+          path: /tmp/release-dist/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Force-push orphan release commit and create date tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ needs.sync-main-compat.outputs.synced_sha }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test -f /tmp/release-dist/manifest.json
+          test ! -d /tmp/release-dist/.mrs-src
+          test ! -f /tmp/release-dist/.bundle-meta.json
+
+          WORK_DIR="/tmp/release-repo"
+          rm -rf "${WORK_DIR}"
+          mkdir -p "${WORK_DIR}"
+          cp -a /tmp/release-dist/. "${WORK_DIR}/"
+
+          cd "${WORK_DIR}"
+          git init -b release
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://github.com/${REPO_SLUG}.git"
+
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+
+          git add -A
+          SHORT_SHA="${SOURCE_SHA:0:7}"
+          git commit -m "release: publish artifacts from main@${SHORT_SHA}"
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push --force origin release:refs/heads/release
+
+          BASE_TAG="v$(date -u +%Y.%m.%d)"
+          EXISTING=$(git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" ls-remote --tags origin "refs/tags/${BASE_TAG}*" | awk '{print $2}' | sed 's|refs/tags/||')
+          TAG="${BASE_TAG}"
+          if echo "${EXISTING}" | grep -Fxq "${BASE_TAG}"; then
+            REV=2
+            while echo "${EXISTING}" | grep -Fxq "${BASE_TAG}-r${REV}"; do
+              REV=$((REV + 1))
+            done
+            TAG="${BASE_TAG}-r${REV}"
+          fi
+
+          git tag -a "${TAG}" -m "Release ${TAG} built from main@${SHORT_SHA}"
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push origin "refs/tags/${TAG}"
+          echo "Published release branch & tag: ${TAG} (source=${SHORT_SHA})" >> "${GITHUB_STEP_SUMMARY}"
+
+  # 定时/手动上游规则桶保鲜：仅 main 分支运行；全量 20 源熔断校验 + 288 组等效校验通过且 rulesets/*.list 哈希变化时才原子刷新 release，异常立即熔断保留健康旧版
+  refresh-release-upstreams:
+    name: Scheduled / Manual Refresh of release Bundled Upstreams
+    runs-on: ubuntu-latest
+    needs: gate-and-build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh_release == true))
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v6
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pyyaml
+
+      - name: Download pinned Mihomo Linux amd64 binary & verify SHA-256
+        run: |
+          set -euo pipefail
+          MIHOMO_VERSION="v1.19.36"
+          MIHOMO_SHA256="fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69"
+          ASSET_URL="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-amd64-compatible-${MIHOMO_VERSION}.gz"
+          curl -fsSL "${ASSET_URL}" -o /tmp/mihomo.gz
+          echo "${MIHOMO_SHA256}  /tmp/mihomo.gz" | sha256sum -c -
+          gunzip -f /tmp/mihomo.gz
+          chmod +x /tmp/mihomo
+
+      - name: Build dist/, bundle 20->16 upstreams & verify 288-case equivalence
+        id: refresh
+        run: |
+          set +e
+          rm -rf /tmp/release-dist /tmp/upstream-cache /tmp/refresh-report.md
+          python3 scripts/build_modules.py \
+            --dist-dir /tmp/release-dist \
+            --release-ref release \
+            --emit-mrs-src /tmp/release-dist/.mrs-src \
+            --strict
+          BUILD_EC=$?
+          if [ "${BUILD_EC}" -ne 0 ]; then
+            echo "bundle_ec=${BUILD_EC}" >> "${GITHUB_OUTPUT}"
+            echo "routing_ec=1" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          python3 scripts/compile_mrs.py \
+            --src-dir /tmp/release-dist/.mrs-src \
+            --out-dir /tmp/release-dist/mrs \
+            --mihomo-bin /tmp/mihomo \
+            --dist-dir /tmp/release-dist
+          MRS_EC=$?
+          if [ "${MRS_EC}" -ne 0 ]; then
+            echo "bundle_ec=${MRS_EC}" >> "${GITHUB_OUTPUT}"
+            echo "routing_ec=1" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          python3 scripts/bundle_upstreams.py \
+            --tmpl subconverter/tower-main.ini.tmpl \
+            --out-dir /tmp/release-dist/rulesets \
+            --cache-dir /tmp/upstream-cache \
+            --baseline tests/upstream_baseline.json \
+            --dist-dir /tmp/release-dist \
+            --markdown-summary /tmp/refresh-report.md
+          BUNDLE_EC=$?
+          echo "bundle_ec=${BUNDLE_EC}" >> "${GITHUB_OUTPUT}"
+
+          if [ "${BUNDLE_EC}" -ne 0 ]; then
+            echo "routing_ec=1" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          python3 scripts/test_routing.py \
+            --profile profile.yaml \
+            --cases tests/routing_cases.yaml \
+            --mode online \
+            --upstream-cache /tmp/upstream-cache \
+            > /tmp/refresh-routing.log 2>&1
+          ONLINE_EC=$?
+          python3 scripts/test_routing.py \
+            --profile profile.yaml \
+            --cases tests/routing_cases.yaml \
+            --mode bundle \
+            --ini /tmp/release-dist/subconverter/tower-main.ini \
+            --bundle-dir /tmp/release-dist/rulesets \
+            >> /tmp/refresh-routing.log 2>&1
+          BUNDLE_RT_EC=$?
+          cat /tmp/refresh-routing.log
+
+          if [ "${ONLINE_EC}" -eq 0 ] && [ "${BUNDLE_RT_EC}" -eq 0 ]; then
+            ROUTING_EC=0
+          else
+            ROUTING_EC=1
+          fi
+          echo "routing_ec=${ROUTING_EC}" >> "${GITHUB_OUTPUT}"
+          exit 0
+
+      - name: Publish refresh summary to Step Summary
+        run: |
+          if [ -f /tmp/refresh-report.md ]; then
+            cat /tmp/refresh-report.md >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Abort & alert on circuit breaker or routing failure (keep existing release intact)
+        if: steps.refresh.outputs.bundle_ec != '0' || steps.refresh.outputs.routing_ec != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE_EC: ${{ steps.refresh.outputs.bundle_ec }}
+          ROUTING_EC: ${{ steps.refresh.outputs.routing_ec }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          LABEL="upstream-drift"
+          if OPEN_ISSUE=$(gh issue list --label "${LABEL}" --state open --limit 1 --json number --jq '.[0].number // empty' 2>/dev/null); then
+            gh label create "${LABEL}" --color "D93F0B" --description "Upstream ruleset drift or online routing regression alert" 2>/dev/null || true
+            {
+              echo "🚨 **定时保鲜熔断告警：已中止更新 \`release\` 分支，现有健康产物保持不变**"
+              echo ""
+              echo "- Workflow Run: ${RUN_URL}"
+              echo "- Bundle Exit: \`${BUNDLE_EC}\` | Routing Equivalence Exit: \`${ROUTING_EC}\`"
+              echo ""
+              [ -f /tmp/refresh-report.md ] && cat /tmp/refresh-report.md
+            } > /tmp/refresh_issue_body.md
+            if [ -n "${OPEN_ISSUE}" ]; then
+              gh issue comment "${OPEN_ISSUE}" --body-file /tmp/refresh_issue_body.md || true
+            else
+              gh issue create --label "${LABEL}" --title "[Upstream Drift] release 规则桶保鲜熔断（已保留旧版）" --body-file /tmp/refresh_issue_body.md || true
+            fi
+          else
+            echo "WARN: GitHub Issues unavailable; falling back to Step Summary / Telegram alert."
+          fi
+
+          if [ -n "${TG_BOT_TOKEN}" ] && [ -n "${TG_CHAT_ID}" ]; then
+            TG_MSG=$(printf '🚨 [net-profiles] release 规则桶定时保鲜熔断（已保留旧版）\nbundle_ec=%s, routing_ec=%s\n%s' "${BUNDLE_EC}" "${ROUTING_EC}" "${RUN_URL}")
+            curl -fsS -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TG_CHAT_ID}" \
+              --data-urlencode "text=${TG_MSG}" >/dev/null || true
+          fi
+          exit 1
+
+      - name: Compare rulesets/*.list hashes against current release and push only if changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          SHORT_SHA="${SOURCE_SHA:0:7}"
+          rm -rf /tmp/release-dist/.mrs-src /tmp/release-dist/.bundle-meta.json
+
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')"
+          rm -rf /tmp/prev-release
+          CHANGED="true"
+          if git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" clone --depth 1 --branch release "https://github.com/${REPO_SLUG}.git" /tmp/prev-release 2>/dev/null; then
+            CHANGED=$(python3 -c '
+          import hashlib
+          from pathlib import Path
+          def snap(root: Path) -> dict[str, str]:
+              rdir = root / "rulesets"
+              if not rdir.is_dir():
+                  return {}
+              return {
+                  p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                  for p in sorted(rdir.glob("*.list"))
+              }
+          old_s = snap(Path("/tmp/prev-release"))
+          new_s = snap(Path("/tmp/release-dist"))
+          print("false" if (old_s and old_s == new_s) else "true")
+          ')
+          fi
+
+          if [ "${CHANGED}" != "true" ]; then
+            echo "No upstream rulesets/*.list hash changes detected; skipping release branch push." | tee -a "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+
+          WORK_DIR="/tmp/release-repo"
+          rm -rf "${WORK_DIR}"
+          mkdir -p "${WORK_DIR}"
+          cp -a /tmp/release-dist/. "${WORK_DIR}/"
+
+          cd "${WORK_DIR}"
+          git init -b release
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://github.com/${REPO_SLUG}.git"
+
+          git add -A
+          git commit -m "release: refresh bundled upstreams from main@${SHORT_SHA}"
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push --force origin release:refs/heads/release
+
+          BASE_TAG="v$(date -u +%Y.%m.%d)"
+          EXISTING=$(git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" ls-remote --tags origin "refs/tags/${BASE_TAG}*" | awk '{print $2}' | sed 's|refs/tags/||')
+          TAG="${BASE_TAG}"
+          if echo "${EXISTING}" | grep -Fxq "${BASE_TAG}"; then
+            REV=2
+            while echo "${EXISTING}" | grep -Fxq "${BASE_TAG}-r${REV}"; do
+              REV=$((REV + 1))
+            done
+            TAG="${BASE_TAG}-r${REV}"
+          fi
+
+          git tag -a "${TAG}" -m "Scheduled upstream refresh ${TAG} built from main@${SHORT_SHA}"
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push origin "refs/tags/${TAG}"
+          echo "Refreshed release branch & tag: ${TAG} (source=${SHORT_SHA})" >> "${GITHUB_STEP_SUMMARY}"
