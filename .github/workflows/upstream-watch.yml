@@ -31,6 +31,7 @@ jobs:
         run: |
           set +e
           python3 scripts/check_upstream.py \
+            --ini subconverter/tower-main.ini.tmpl \
             --cache-dir .cache/upstream \
             --baseline tests/upstream_baseline.json \
             --markdown-summary upstream_report.md
@@ -38,8 +39,10 @@ jobs:
           echo "exit_code=${EC}" >> "${GITHUB_OUTPUT}"
           exit 0
 
-      - name: Layer 3 - Run online semantic routing regression
+      - name: Layer 3 - Run online & bundled semantic routing equivalence regression
         id: routing
+        env:
+          UPSTREAM_EC: ${{ steps.upstream.outputs.exit_code }}
         run: |
           set +e
           if [ ! -f .cache/upstream/index.json ]; then
@@ -75,20 +78,52 @@ jobs:
             --upstream-cache .cache/upstream \
             > routing_online.log 2>&1
           REC=$?
+
+          BUNDLE_NOTE="跳过（Layer 1/2 存在漂移或异常）"
+          if [ "${REC}" -eq 0 ] && [ "${UPSTREAM_EC}" -eq 0 ]; then
+            rm -rf /tmp/watch-rulesets
+            python3 scripts/bundle_upstreams.py \
+              --tmpl subconverter/tower-main.ini.tmpl \
+              --from-cache .cache/upstream \
+              --baseline tests/upstream_baseline.json \
+              --out-dir /tmp/watch-rulesets \
+              >> routing_online.log 2>&1
+            B_EC=$?
+            if [ "${B_EC}" -eq 0 ]; then
+              python3 scripts/test_routing.py \
+                --cases tests/routing_cases.yaml \
+                --mode bundle \
+                --bundle-dir /tmp/watch-rulesets \
+                >> routing_online.log 2>&1
+              B_REC=$?
+              if [ "${B_REC}" -eq 0 ]; then
+                BUNDLE_NOTE="✅ PASS（20 -> 16 预聚合桶 288 组等效）"
+              else
+                REC=1
+                BUNDLE_NOTE="🚨 FAIL (bundle routing exit=${B_REC})"
+              fi
+            else
+              REC=1
+              BUNDLE_NOTE="🚨 FAIL (bundle build exit=${B_EC})"
+            fi
+            rm -rf /tmp/watch-rulesets
+          fi
+
           echo "exit_code=${REC}" >> "${GITHUB_OUTPUT}"
           cat routing_online.log
 
           {
             echo ""
-            echo "## 第 3 层：在线分流回归（\`--mode online\`）"
+            echo "## 第 3 层：在线分流与预聚合等效回归"
             if [ "${REC}" -eq 0 ]; then
-              echo "- 状态：✅ PASS"
+              echo "- 在线 20 源（\`--mode online\`）：✅ PASS"
             else
-              echo "- 状态：🚨 FAIL (exit=${REC})"
+              echo "- 在线 20 源（\`--mode online\`）：🚨 FAIL (exit=${REC})"
             fi
+            echo "- 缓存 16 桶预聚合（\`--mode bundle\`）：${BUNDLE_NOTE}"
             echo ""
             echo '```text'
-            tail -n 40 routing_online.log
+            tail -n 45 routing_online.log
             echo '```'
           } >> upstream_report.md
           exit 0

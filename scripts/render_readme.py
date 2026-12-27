@@ -72,11 +72,27 @@ def render_stats_block(
 ) -> str:
     """渲染 AUTO-GEN:STATS 确定性摘要（严禁包含时间戳、日期或 Commit SHA）。"""
     mrs_count = len(meta["mrs_artifacts"])
+    u_mode = meta["upstream_mode"]
+    u_cdn = meta["upstream_cdn"]
+    u_orig = meta["upstream_original_count"]
+    u_buckets = meta["upstream_bucket_count"]
+    u_dir = meta["upstream_ruleset_dir"]
+    if u_mode == "release_bundle" and u_cdn == "jsdelivr":
+        upstream_desc = (
+            f"`{u_mode}` + `{u_cdn}`（`{u_orig}` 源保序预聚合为 `{u_buckets}` 个托管规则桶 "
+            f"`{u_dir}/*.list`，经 jsDelivr 零 GitHub Raw 并发）"
+        )
+    else:
+        upstream_desc = (
+            f"`{u_mode}` + `{u_cdn}`（`{u_orig}` 原始上游 / `{u_buckets}` 确定性桶，"
+            "由 `profile.yaml` 的 `upstream` 块控制）"
+        )
     lines = [
         "| 工程指标 | 当前基线（确定性统计） |",
         "| :--- | :--- |",
         f"| **验证通过 IR 规则总数** | `{meta['ir_rule_count']}` 条（严格语义校验 + 跨客户端方言门禁通过） |",
         f"| **支持目标客户端** | `{meta['target_count']}` 端（共 `{meta['module_count']}` 份客户端模块 + `{mrs_count}` 份 Mihomo `.mrs` 二进制规则集） |",
+        f"| **上游规则分发模式** | {upstream_desc} |",
         f"| **离线回归断言总数** | `{assertion_count}` 组（`{case_count}` cases × `{client_count}` clients，`--mode stub`） |",
         f"| **当前主订阅通道** | `{meta['subscribe_ref']}`（仓库 `{profile.repo.slug}`，由 `profile.yaml` 的 `repo.subscribe_ref` 控制） |",
     ]
@@ -87,9 +103,15 @@ def render_artifacts_block(
     profile: ProfileConfig,
     meta: dict[str, Any],
 ) -> str:
-    """渲染 AUTO-GEN:ARTIFACTS 两张结构化产物索引表。"""
+    """渲染 AUTO-GEN:ARTIFACTS 三张结构化产物索引表。"""
     apns_policy = profile.policy("apns")
     subscribe_ref = meta["subscribe_ref"]
+    u_mode = meta["upstream_mode"]
+    u_cdn = meta["upstream_cdn"]
+    u_rel_ref = meta["upstream_release_ref"]
+    u_dir = meta["upstream_ruleset_dir"]
+    u_orig = meta["upstream_original_count"]
+    u_buckets = meta["upstream_bucket_count"]
 
     lines: list[str] = [
         "### 1. 全端模块与远程配置索引",
@@ -103,11 +125,14 @@ def render_artifacts_block(
 
     for core in meta["core_artifacts"]:
         rc = f"`{core['rule_count']}` 条" if core.get("rule_count") is not None else "—"
+        url_cell = f"`{core['subscribe_url']}`"
+        if core["path"] == "subconverter/tower-main.ini" and core.get("jsdelivr_url"):
+            url_cell += f"<br>CDN: `{core['jsdelivr_url']}`"
         lines.append(
             f"| **{core['label']}** "
             f"| `{core['path']}`<br>{core['role']} "
             f"| {rc} "
-            f"| `{core['subscribe_url']}` "
+            f"| {url_cell} "
             f"| {core['import_note']} |"
         )
 
@@ -153,6 +178,33 @@ def render_artifacts_block(
             f"| `{mrs['rule_count']}` 条 "
             f"| {mrs['usage_note']} "
             f"| `{mrs['release_url']}` |"
+        )
+
+    lines.extend(
+        [
+            "",
+            f"### 3. CI 预聚合上游规则桶索引（`{u_dir}/*.list`）",
+            "",
+            f"> 为彻底消除 Egern 等客户端导入模板时并发直连 `raw.githubusercontent.com` 触发 429/503 频控，"
+            f"CI 在 `main` 发布及每日定时巡检中对全部 `{u_orig}` 个外部上游源执行三层熔断校验（传输/HTML 污染、格式一致性、体量漂移、`no-resolve` 审计及 288 组等效性回归），"
+            f"严格保序清洗去重后原子托管为 `{u_buckets}` 个独立规则桶至 `{u_rel_ref}` 分支（当前 `profile.yaml` 配置：`mode={u_mode}`, `cdn={u_cdn}`）。",
+            ">",
+            f"> **Fork 首次发布说明**：Fork 用户修改 `profile.yaml` 并首次推送 `main` 后，GitHub Actions（`publish-release`）会自动建立 `{u_rel_ref}` 分支及全部 `{u_dir}/*.list`；"
+            '在首次建立 `release` 分支前如需立即试用，可临时将 `profile.yaml` 中 `upstream` 设为 `mode: "direct"` + `cdn: "jsdelivr"` 过渡。',
+            "",
+            f"| 规则桶文件 | 层级 | 目标策略组 | 合并上游源 | 托管下载链接（`{u_rel_ref}` 分支 / `{u_cdn}`） |",
+            "| :--- | :---: | :--- | :--- | :--- |",
+        ]
+    )
+
+    for b in meta["upstream_buckets"]:
+        srcs = " + ".join(f"`{lbl}`" for lbl in b["source_labels"])
+        lines.append(
+            f"| `{b['path']}` "
+            f"| Tier {b['tier']} "
+            f"| `{b['policy_name']}` "
+            f"| {srcs} "
+            f"| `{b['release_url']}` |"
         )
 
     return "\n".join(lines)
