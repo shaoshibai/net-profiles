@@ -389,8 +389,10 @@ jobs:
           import json, os
           from pathlib import Path
           doc = json.loads(Path("/tmp/release-dist/manifest.json").read_text(encoding="utf-8"))
-          assert doc["source_commit"] == os.environ["EXPECTED_SHA"], (
-              f"source_commit mismatch: {doc[\"source_commit\"]} != {os.environ[\"EXPECTED_SHA\"]}"
+          actual_sha = doc["source_commit"]
+          expected_sha = os.environ["EXPECTED_SHA"]
+          assert actual_sha == expected_sha, (
+              f"source_commit mismatch: {actual_sha} != {expected_sha}"
           )
           arts = doc["artifacts"]
           paths = {a["path"] for a in arts}

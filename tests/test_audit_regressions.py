@@ -1461,6 +1461,58 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
         self.assertIn("--from-cache .cache/upstream", watch_wf_text)
         self.assertIn("--mode bundle", watch_wf_text)
 
+    def test_ci_workflows_inline_python_snippets_are_valid_ast(self) -> None:
+        """校验全部工作流中每一处内联 `python3 -c` 代码块均能通过 Python AST 解析（防止跳过 job 潜伏语法错误）。"""
+        import ast
+        import re
+        import textwrap
+
+        checked_blocks = 0
+        for rel_wf in (
+            ".github/workflows/build-modules.yml",
+            ".github/workflows/upstream-watch.yml",
+        ):
+            wf = yaml.safe_load((ROOT / rel_wf).read_text(encoding="utf-8"))
+            for job_name, job in wf.get("jobs", {}).items():
+                for step_idx, step in enumerate(job.get("steps", []), 1):
+                    run_script = step.get("run", "")
+                    if not isinstance(run_script, str) or "python3" not in run_script:
+                        continue
+                    step_name = step.get("name", f"step#{step_idx}")
+
+                    # Bash 单引号 '...' 逐字节透传（绝不剥离反斜杠，真实还原 Python 收到的源码）
+                    for m in re.finditer(
+                        r"python3\s+-c\s+'([^']*)'", run_script, re.DOTALL
+                    ):
+                        code = textwrap.dedent(m.group(1))
+                        checked_blocks += 1
+                        try:
+                            ast.parse(code)
+                        except SyntaxError as exc:
+                            self.fail(
+                                f"{rel_wf} [{job_name} / {step_name}] 内联 python3 -c '...' 语法错误: {exc}"
+                            )
+
+                    # Bash 双引号 "..." 仅还原双引号内的转义引号与反斜杠
+                    for m in re.finditer(
+                        r'python3\s+-c\s+"((?:\\.|[^"\\])*)"', run_script, re.DOTALL
+                    ):
+                        raw_dq = m.group(1).replace('\\"', '"').replace("\\\\", "\\")
+                        code = textwrap.dedent(raw_dq)
+                        checked_blocks += 1
+                        try:
+                            ast.parse(code)
+                        except SyntaxError as exc:
+                            self.fail(
+                                f'{rel_wf} [{job_name} / {step_name}] 内联 python3 -c "..." 语法错误: {exc}'
+                            )
+
+        self.assertGreaterEqual(
+            checked_blocks,
+            7,
+            f"工作流内联 python3 -c 扫描数量异常偏低: {checked_blocks}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
