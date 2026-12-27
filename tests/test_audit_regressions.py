@@ -713,13 +713,30 @@ class Batch3And4ProfileInjectionAndCIPipelineTests(unittest.TestCase):
         self.assertIsInstance(watch_wf, dict)
 
         jobs = build_wf["jobs"]
-        # 1. publish-release 必须严格串行依赖 gate-and-build 与 sync-main-compat
+        # 1. publish-release 必须严格串行依赖 gate-and-build 与 sync-main-compat，且显式检出回写后的 synced_sha
         pub_needs = jobs["publish-release"]["needs"]
         if isinstance(pub_needs, str):
             pub_needs = [pub_needs]
         self.assertEqual(set(pub_needs), {"gate-and-build", "sync-main-compat"})
 
-        # 2. sync-main-compat 必须同时同步 build_modules.py 与 render_readme.py --write
+        pub_checkout_steps = [
+            s
+            for s in jobs["publish-release"]["steps"]
+            if str(s.get("uses", "")).startswith("actions/checkout@")
+        ]
+        self.assertEqual(
+            len(pub_checkout_steps),
+            1,
+            "publish-release 必须包含显式 actions/checkout 步骤",
+        )
+        self.assertEqual(
+            pub_checkout_steps[0].get("with", {}).get("ref"),
+            "${{ needs.sync-main-compat.outputs.synced_sha }}",
+        )
+
+        # 2. sync-main-compat 必须显式检出 main 并同时同步 build_modules.py 与 render_readme.py --write
+        sync_checkout = jobs["sync-main-compat"]["steps"][0]
+        self.assertEqual(sync_checkout.get("with", {}).get("ref"), "main")
         sync_scripts = "\n".join(
             s.get("run", "") for s in jobs["sync-main-compat"]["steps"]
         )
@@ -727,10 +744,18 @@ class Batch3And4ProfileInjectionAndCIPipelineTests(unittest.TestCase):
         self.assertIn("scripts/render_readme.py", sync_scripts)
         self.assertIn("--write", sync_scripts)
 
-        # 3. 禁止将 GH_TOKEN 明文拼入 git remote URL，且锁定 Mihomo 版本 + sha256sum 校验
+        # 3. 禁止将 GH_TOKEN 明文拼入 git remote URL，且锁定 Mihomo Linux amd64 版本 + 官方 SHA-256 校验
         self.assertNotIn("x-access-token:${GH_TOKEN}@", build_wf_text)
         self.assertIn("extraheader", build_wf_text)
         self.assertNotIn("releases/latest", build_wf_text)
+        self.assertIn('MIHOMO_VERSION="v1.19.36"', build_wf_text)
+        self.assertIn(
+            "mihomo-linux-amd64-compatible-${MIHOMO_VERSION}.gz", build_wf_text
+        )
+        self.assertIn(
+            "fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69",
+            build_wf_text,
+        )
         self.assertIn("sha256sum -c", build_wf_text)
 
         # 4. upstream-watch.yml 兼容禁用 Issues 并使用 printf + --body-file 修复字面量 \n\n

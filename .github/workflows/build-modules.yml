@@ -230,7 +230,9 @@ jobs:
             console.log("JS override valid: dist/modules/mihomo/desktop-override.js (" + out1.rules.length + " rules)");
           '
 
+      # 非 main 分支与 PR 直接在此上传预览产物；push 到 main 时改由 publish-release 基于回写后的最新 synced_sha 统一构建并上传，确保 Artifact 与 release 分支 manifest.json 的 source_commit 100% 一致
       - name: Upload dist/ preview artifact (7-day retention)
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v6
         with:
           name: net-profiles-dist
@@ -249,8 +251,10 @@ jobs:
     outputs:
       synced_sha: ${{ steps.sync.outputs.synced_sha }}
     steps:
-      - name: Checkout main
+      - name: Checkout main branch
         uses: actions/checkout@v6
+        with:
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -276,11 +280,11 @@ jobs:
             echo "No compatibility changes to commit on main."
           else
             git commit -m "chore(sync): auto-update 11 modules, tower-main.ini and README [skip ci]"
-            git push
+            git push origin HEAD:refs/heads/main
           fi
           echo "synced_sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
 
-  # 严格串行发布锁：仅 main 分支 push 且在 gate-and-build + sync-main-compat 均完成后才发布 release 分支与日期 Tag
+  # 严格串行发布锁：仅 main 分支 push 且在 gate-and-build + sync-main-compat 均完成后，显式检出回写后的最新 synced_sha 构建并发布 release 分支与日期 Tag
   publish-release:
     name: Publish Clean dist/ to release Branch & Tag
     runs-on: ubuntu-latest
@@ -291,31 +295,78 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download verified dist/ artifact
-        uses: actions/download-artifact@v7
+      - name: Checkout synced main commit (post-compat-sync HEAD)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.sync-main-compat.outputs.synced_sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install pyyaml
+
+      - name: Download pinned Mihomo Linux amd64 binary & verify SHA-256
+        run: |
+          set -euo pipefail
+          MIHOMO_VERSION="v1.19.36"
+          MIHOMO_SHA256="fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69"
+          ASSET_URL="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-amd64-compatible-${MIHOMO_VERSION}.gz"
+          curl -fsSL "${ASSET_URL}" -o /tmp/mihomo.gz
+          echo "${MIHOMO_SHA256}  /tmp/mihomo.gz" | sha256sum -c -
+          gunzip -f /tmp/mihomo.gz
+          chmod +x /tmp/mihomo
+
+      - name: Build clean release dist/ & manifest.json from synced_sha
+        env:
+          EXPECTED_SHA: ${{ needs.sync-main-compat.outputs.synced_sha }}
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          test -n "${EXPECTED_SHA}"
+          test "${ACTUAL_SHA}" = "${EXPECTED_SHA}"
+
+          rm -rf /tmp/release-dist
+          python3 scripts/build_modules.py \
+            --dist-dir /tmp/release-dist \
+            --release-ref release \
+            --emit-mrs-src /tmp/release-dist/.mrs-src \
+            --strict
+          python3 scripts/compile_mrs.py \
+            --src-dir /tmp/release-dist/.mrs-src \
+            --out-dir /tmp/release-dist/mrs \
+            --mihomo-bin /tmp/mihomo \
+            --dist-dir /tmp/release-dist
+          rm -rf /tmp/release-dist/.mrs-src
+
+          python3 -c '
+          import json, os
+          from pathlib import Path
+          doc = json.loads(Path("/tmp/release-dist/manifest.json").read_text(encoding="utf-8"))
+          assert doc["source_commit"] == os.environ["EXPECTED_SHA"], (
+              f"source_commit mismatch: {doc[\"source_commit\"]} != {os.environ[\"EXPECTED_SHA\"]}"
+          )
+          '
+
+      - name: Upload aligned release dist/ artifact (7-day retention)
+        uses: actions/upload-artifact@v6
         with:
           name: net-profiles-dist
-          path: /tmp/release-dist
+          path: /tmp/release-dist/
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Force-push orphan release commit and create date tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SOURCE_SHA: ${{ needs.sync-main-compat.outputs.synced_sha || github.sha }}
+          SOURCE_SHA: ${{ needs.sync-main-compat.outputs.synced_sha }}
           REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
           test -f /tmp/release-dist/manifest.json
           test ! -d /tmp/release-dist/.mrs-src
-
-          # 将 manifest.json 的 source_commit 对齐至同步后的最新 main HEAD，彻底消灭 Commit SHA 漂移
-          python3 -c '
-          import json, os
-          from pathlib import Path
-          mp = Path("/tmp/release-dist/manifest.json")
-          doc = json.loads(mp.read_text(encoding="utf-8"))
-          doc["source_commit"] = os.environ["SOURCE_SHA"]
-          mp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-          '
 
           WORK_DIR="/tmp/release-repo"
           rm -rf "${WORK_DIR}"
