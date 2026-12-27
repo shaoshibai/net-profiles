@@ -1,6 +1,6 @@
 # Net Profiles
 
-面向中国大陆多端环境的统一代理分流模板与安全底座仓库：一份 `tower-main.ini` 管全端规则，一份 `source/security-source.yaml` 经 GitHub Actions 自动编译同步 6 份客户端安全模块。
+多端环境的统一代理分流模板与安全底座仓库：一份 `tower-main.ini` 管全端规则，一份 `source/security-source.yaml` 经 GitHub Actions 自动编译同步 6 份客户端安全模块。
 
 > **安全红线**：本仓库仅存放脱敏模板与安全底座，严禁提交包含节点 IP、端口、UUID、密码或订阅 Token 的导出文件。
 
