@@ -856,5 +856,611 @@ class Batch3And4ProfileInjectionAndCIPipelineTests(unittest.TestCase):
         )
 
 
+class UpstreamBundlingAndCDNTests(unittest.TestCase):
+    """CI 预聚合上游规则桶：288 组路由等效性、熔断防投毒零覆写、mode×cdn 矩阵与 CI 闭环断言。"""
+
+    def test_288_case_exact_probe_equivalence_between_20_raw_and_16_bundled(self) -> None:
+        import bundle_upstreams
+        from dialects import RUNTIME_CLIENTS
+        from profile import load_profile
+        from router_sim import (
+            MockEnv,
+            ProbeRequest,
+            RoutingSimulator,
+            assemble_rules_from_tower_ini,
+        )
+        import test_routing
+        from upstream_plan import plan_upstream_buckets
+
+        tmpl_text = (ROOT / "subconverter/tower-main.ini.tmpl").read_text(
+            encoding="utf-8"
+        )
+        buckets = plan_upstream_buckets(tmpl_text)
+        self.assertEqual(len(buckets), 16)
+        self.assertEqual(sum(len(b.source_urls) for b in buckets), 20)
+
+        profile, diags = load_profile(ROOT / "profile.yaml", raise_on_error=True)
+        self.assertEqual(diags, [])
+        assert profile is not None
+
+        cases_doc = yaml.safe_load(
+            (ROOT / "tests/routing_cases.yaml").read_text(encoding="utf-8")
+        )
+        env_cfg = cases_doc.get("mock_env", {})
+        env = MockEnv(
+            dns=env_cfg.get("dns", {}),
+            geoip=env_cfg.get("geoip", {}),
+            asn=env_cfg.get("asn", {}),
+            geosite=env_cfg.get("geosite", {}),
+        )
+        cases = cases_doc["cases"]
+        clients = list(cases_doc.get("default_clients", RUNTIME_CLIENTS))
+        self.assertEqual(len(cases) * len(clients), 288)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_dir = Path(tmp) / "rulesets"
+            ec = bundle_upstreams.main(
+                [
+                    "--tmpl",
+                    str(ROOT / "subconverter/tower-main.ini.tmpl"),
+                    "--offline-stub",
+                    str(ROOT / "tests/upstream_stubs.yaml"),
+                    "--out-dir",
+                    str(bundle_dir),
+                ]
+            )
+            self.assertEqual(ec, 0)
+
+            produced_files = sorted(p.name for p in bundle_dir.glob("*.list"))
+            expected_files = sorted(b.filename for b in buckets)
+            self.assertEqual(produced_files, expected_files)
+            for fname in produced_files:
+                raw_bytes = (bundle_dir / fname).read_bytes()
+                self.assertGreater(len(raw_bytes), 0)
+                self.assertNotIn(b"\r", raw_bytes, f"{fname} 含非 LF 换行符")
+
+            # 1. CLI 全量 288 组黄金回归 PASS
+            cli_ec = test_routing.main(
+                [
+                    "--cases",
+                    str(ROOT / "tests/routing_cases.yaml"),
+                    "--mode",
+                    "bundle",
+                    "--bundle-dir",
+                    str(bundle_dir),
+                ]
+            )
+            self.assertEqual(cli_ec, 0)
+
+            # 2. 逐探针严格比对 20 源原始流 vs 16 桶聚合流（含实际落盘 tower-main.ini）
+            checked = 0
+            key_probes_verified: set[str] = set()
+            for client in clients:
+                sim_raw = RoutingSimulator(
+                    assemble_rules_from_tower_ini(
+                        profile=profile, mode="stub", client=client, root=ROOT
+                    ),
+                    env,
+                )
+                sim_bundle = RoutingSimulator(
+                    assemble_rules_from_tower_ini(
+                        ini_path=ROOT / "subconverter/tower-main.ini",
+                        profile=profile,
+                        mode="bundle",
+                        client=client,
+                        bundle_dir=bundle_dir,
+                        root=ROOT,
+                    ),
+                    env,
+                )
+                for case in cases:
+                    p = case["probe"]
+                    req = ProbeRequest(
+                        host=p.get("host"),
+                        dst_ip=p.get("dst_ip"),
+                        dst_port=int(p.get("dst_port", 443)),
+                        protocol=str(p.get("protocol", "tcp")),
+                        process_name=p.get("process_name"),
+                    )
+                    r_raw = sim_raw.match(req)
+                    r_bun = sim_bundle.match(req)
+                    self.assertEqual(
+                        (r_bun.policy, r_bun.tier, r_bun.dns_resolved),
+                        (r_raw.policy, r_raw.tier, r_raw.dns_resolved),
+                        f"等效性偏移 client={client} case={case['name']}: "
+                        f"raw={(r_raw.policy, r_raw.tier, r_raw.dns_resolved)} vs "
+                        f"bundle={(r_bun.policy, r_bun.tier, r_bun.dns_resolved)}",
+                    )
+                    checked += 1
+                    if req.host in (
+                        "www.fast.com",
+                        "cdn-assets.azureedge.net",
+                        "copilot.github.com",
+                        "connectivitycheck.gstatic.com",
+                    ):
+                        key_probes_verified.add(req.host)
+                    if req.dst_ip == "fe80::1":
+                        key_probes_verified.add("fe80::1")
+
+            self.assertEqual(checked, 288)
+            self.assertEqual(
+                key_probes_verified,
+                {
+                    "www.fast.com",
+                    "cdn-assets.azureedge.net",
+                    "copilot.github.com",
+                    "connectivitycheck.gstatic.com",
+                    "fe80::1",
+                },
+            )
+
+    def test_bundle_upstreams_circuit_breaker_poisoning_and_atomic_no_overwrite(
+        self,
+    ) -> None:
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import json
+        import threading
+        import bundle_upstreams
+
+        scenarios: list[tuple[str, str, int, bytes, dict[str, object]]] = [
+            (
+                "http_503",
+                "/Clash/non_ip/netflix.txt",
+                503,
+                b"Service Temporarily Unavailable",
+                {"format": "classical", "valid_rules": 10, "min_rules": 3},
+            ),
+            (
+                "mid_file_html_beyond_512b",
+                "/Clash/non_ip/cdn.txt",
+                200,
+                ("# " + ("valid-header-pad-" * 35) + "\n").encode("utf-8")
+                + b"DOMAIN-SUFFIX,ok1.example.com\nDOMAIN-SUFFIX,ok2.example.com\n<html>502 Bad Gateway</html>\n",
+                {"format": "classical", "valid_rules": 2, "min_rules": 1},
+            ),
+            (
+                "format_swap_domain_set",
+                "/classical/netflix.list",
+                200,
+                "\n".join(f".dom{i}.netflix-swap.invalid" for i in range(12)).encode(
+                    "utf-8"
+                ),
+                {"format": "classical", "valid_rules": 12, "min_rules": 4},
+            ),
+            (
+                "ip_missing_no_resolve",
+                "/Clash/ip/telegram.txt",
+                200,
+                b"IP-CIDR,91.108.4.0/22,no-resolve\nIP-CIDR,91.108.8.0/22\nIP-CIDR,149.154.160.0/20,no-resolve\n",
+                {"format": "classical", "valid_rules": 3, "min_rules": 1},
+            ),
+        ]
+
+        healthy_body = (
+            b"# healthy source\n"
+            b"DOMAIN-SUFFIX,apple-cn.example.com\n"
+            b"DOMAIN-SUFFIX,msft-cdn.example.com\n"
+        )
+
+        for name, bad_path, bad_status, bad_body, bad_base in scenarios:
+            with self.subTest(scenario=name):
+                routes = {
+                    "/Clash/non_ip/apple_cn.txt": (200, healthy_body),
+                    bad_path: (bad_status, bad_body),
+                }
+
+                class _MultiHandler(BaseHTTPRequestHandler):
+                    def do_GET(self) -> None:  # noqa: N802
+                        status, payload = routes.get(self.path, (404, b"not found"))
+                        self.send_response(status)
+                        self.send_header("Content-Type", "text/plain; charset=utf-8")
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.end_headers()
+                        self.wfile.write(payload)
+
+                    def log_message(self, fmt: str, *args: object) -> None:
+                        return
+
+                httpd = HTTPServer(("127.0.0.1", 0), _MultiHandler)
+                port = httpd.server_address[1]
+                srv_thread = threading.Thread(
+                    target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+                )
+                srv_thread.start()
+
+                try:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        tmp_p = Path(tmp)
+                        ok_url = f"http://127.0.0.1:{port}/Clash/non_ip/apple_cn.txt"
+                        bad_url = f"http://127.0.0.1:{port}{bad_path}"
+                        tmpl_f = tmp_p / "mock.tmpl"
+                        tmpl_f.write_text(
+                            "[custom]\n"
+                            "; ==================== @tier:2 Direct ====================\n"
+                            f"ruleset=${{policy.direct}},{ok_url}\n"
+                            "; ==================== @tier:3 Proxy ====================\n"
+                            f"ruleset=${{policy.proxy}},{bad_url}\n",
+                            encoding="utf-8",
+                        )
+                        base_f = tmp_p / "baseline.json"
+                        base_doc = {
+                            "schema_version": 1,
+                            "sources": {
+                                ok_url: {
+                                    "short_name": "non_ip/apple_cn.txt",
+                                    "format": "classical",
+                                    "valid_rules": 2,
+                                    "min_rules": 1,
+                                    "min_abs_delta": 10,
+                                },
+                                bad_url: {
+                                    "short_name": bad_path.lstrip("/"),
+                                    "min_abs_delta": 10,
+                                    **bad_base,
+                                },
+                            },
+                        }
+                        base_f.write_text(
+                            json.dumps(base_doc, indent=2), encoding="utf-8"
+                        )
+
+                        # 场景 A：空目标目录在熔断时必须 0 文件写入
+                        empty_out = tmp_p / "fresh-rulesets"
+                        ec1 = bundle_upstreams.main(
+                            [
+                                "--tmpl",
+                                str(tmpl_f),
+                                "--out-dir",
+                                str(empty_out),
+                                "--cache-dir",
+                                str(tmp_p / "cache1"),
+                                "--baseline",
+                                str(base_f),
+                                "--retries",
+                                "0",
+                                "--workers",
+                                "2",
+                            ]
+                        )
+                        self.assertNotEqual(ec1, 0, f"{name} 未触发非零退出码")
+                        self.assertFalse(
+                            empty_out.exists() and any(empty_out.iterdir()),
+                            f"{name} 熔断后仍向空目标目录写入了半成品",
+                        )
+
+                        # 场景 B：既有健康目录在熔断时必须字节级保持原样不被覆写
+                        existing_out = tmp_p / "existing-rulesets"
+                        existing_out.mkdir()
+                        sentinel_file = existing_out / "tier2-direct.list"
+                        sentinel_bytes = b"DOMAIN-SUFFIX,known-good-sentinel.example.com\n"
+                        sentinel_file.write_bytes(sentinel_bytes)
+
+                        ec2 = bundle_upstreams.main(
+                            [
+                                "--tmpl",
+                                str(tmpl_f),
+                                "--out-dir",
+                                str(existing_out),
+                                "--cache-dir",
+                                str(tmp_p / "cache2"),
+                                "--baseline",
+                                str(base_f),
+                                "--retries",
+                                "0",
+                                "--workers",
+                                "2",
+                            ]
+                        )
+                        self.assertNotEqual(ec2, 0)
+                        self.assertEqual(
+                            sentinel_file.read_bytes(),
+                            sentinel_bytes,
+                            f"{name} 熔断时破坏了既有健康规则桶",
+                        )
+                        self.assertEqual(
+                            [p.name for p in existing_out.iterdir()],
+                            ["tier2-direct.list"],
+                        )
+                finally:
+                    httpd.shutdown()
+                    srv_thread.join(timeout=2)
+                    httpd.server_close()
+
+        # 额外校验 --from-cache 模式：投毒缓存文件同样被 Layer 1 熔断且拒绝产出
+        with tempfile.TemporaryDirectory() as tmp:
+            import hashlib
+
+            tmp_p = Path(tmp)
+            u_ok = "https://example.invalid/Clash/non_ip/ok.txt"
+            u_ip = "https://example.invalid/Clash/ip/telegram.txt"
+            tmpl_f = tmp_p / "cache.tmpl"
+            tmpl_f.write_text(
+                "[custom]\n"
+                "; ==================== @tier:2 Direct ====================\n"
+                f"ruleset=${{policy.direct}},{u_ok}\n"
+                "; ==================== @tier:5 Telegram ====================\n"
+                f"ruleset=${{policy.telegram}},{u_ip}\n",
+                encoding="utf-8",
+            )
+            cdir = tmp_p / "cache"
+            cdir.mkdir()
+            (cdir / f"{hashlib.sha256(u_ok.encode()).hexdigest()}.txt").write_bytes(
+                healthy_body
+            )
+            (cdir / f"{hashlib.sha256(u_ip.encode()).hexdigest()}.txt").write_bytes(
+                b"IP-CIDR,91.108.4.0/22\n"
+            )
+            base_f = tmp_p / "base.json"
+            base_f.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "sources": {
+                            u_ok: {
+                                "short_name": "non_ip/ok.txt",
+                                "format": "classical",
+                                "valid_rules": 2,
+                                "min_rules": 1,
+                                "min_abs_delta": 10,
+                            },
+                            u_ip: {
+                                "short_name": "ip/telegram.txt",
+                                "format": "classical",
+                                "valid_rules": 1,
+                                "min_rules": 1,
+                                "min_abs_delta": 10,
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cache_out = tmp_p / "cache-out"
+            ec_c = bundle_upstreams.main(
+                [
+                    "--tmpl",
+                    str(tmpl_f),
+                    "--from-cache",
+                    str(cdir),
+                    "--baseline",
+                    str(base_f),
+                    "--out-dir",
+                    str(cache_out),
+                ]
+            )
+            self.assertNotEqual(ec_c, 0)
+            self.assertFalse(cache_out.exists() and any(cache_out.iterdir()))
+
+    def test_upstream_mode_cdn_matrix_refs_stripping_backward_compat_and_manifest(
+        self,
+    ) -> None:
+        import ast
+        import json
+        import build_modules
+        import bundle_upstreams
+        from profile import (
+            load_profile,
+            raw_github_url_to_jsdelivr,
+            strip_git_ref_prefix,
+        )
+        from upstream_plan import rewrite_tower_upstreams
+
+        # 1. refs/heads/ 与 refs/tags/ 剥离 + jsDelivr URL 转换
+        self.assertEqual(strip_git_ref_prefix("refs/heads/main"), "main")
+        self.assertEqual(strip_git_ref_prefix("refs/tags/v2026.12.27"), "v2026.12.27")
+        self.assertEqual(
+            raw_github_url_to_jsdelivr(
+                "https://raw.githubusercontent.com/shaoshibai/net-profiles/refs/heads/main/subconverter/tower-main.ini"
+            ),
+            "https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@main/subconverter/tower-main.ini",
+        )
+        self.assertEqual(
+            raw_github_url_to_jsdelivr(
+                "https://raw.githubusercontent.com/org/repo/refs/tags/v1.0.0/rules/test.list"
+            ),
+            "https://cdn.jsdelivr.net/gh/org/repo@v1.0.0/rules/test.list",
+        )
+        self.assertEqual(
+            raw_github_url_to_jsdelivr(
+                "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/steam@cn.list"
+            ),
+            "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/steam@cn.list",
+        )
+        self.assertEqual(
+            raw_github_url_to_jsdelivr("https://ruleset.skk.moe/Clash/non_ip/cdn.txt"),
+            "https://ruleset.skk.moe/Clash/non_ip/cdn.txt",
+        )
+
+        # 2. 向后兼容：fork_profile.yaml 缺失 upstream 块时 0 报错并回退默认 release_bundle + jsdelivr
+        fork_raw = yaml.safe_load(
+            (ROOT / "tests/fixtures/fork_profile.yaml").read_text(encoding="utf-8")
+        )
+        self.assertNotIn("upstream", fork_raw)
+        fork_prof, fork_diags = load_profile(
+            ROOT / "tests/fixtures/fork_profile.yaml", raise_on_error=False
+        )
+        self.assertEqual(fork_diags, [])
+        assert fork_prof is not None
+        self.assertEqual(fork_prof.upstream.mode, "release_bundle")
+        self.assertEqual(fork_prof.upstream.cdn, "jsdelivr")
+        self.assertEqual(fork_prof.upstream.release_ref, "release")
+        self.assertEqual(fork_prof.upstream.ruleset_dir, "rulesets")
+
+        # 3. 非法 upstream 配置必须触发 E007_PROFILE_INVALID
+        base_doc = yaml.safe_load((ROOT / "profile.yaml").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            for bad_patch in (
+                {"mode": "invalid_mode", "cdn": "jsdelivr"},
+                {"mode": "release_bundle", "cdn": "invalid_cdn"},
+                {"mode": "release_bundle", "cdn": "jsdelivr", "release_ref": "../evil"},
+                {"mode": "release_bundle", "cdn": "jsdelivr", "ruleset_dir": "../escape"},
+            ):
+                bad_doc = dict(base_doc)
+                bad_doc["upstream"] = bad_patch
+                bad_f = tmp_p / "bad_profile.yaml"
+                bad_f.write_text(
+                    yaml.safe_dump(bad_doc, allow_unicode=True), encoding="utf-8"
+                )
+                cfg, diags = load_profile(bad_f, raise_on_error=False)
+                self.assertIsNone(cfg)
+                self.assertTrue(
+                    any(d.code == "E007_PROFILE_INVALID" for d in diags),
+                    f"非法 upstream={bad_patch} 未触发 E007_PROFILE_INVALID",
+                )
+
+            # 4. 四种 mode × cdn 组合全覆盖验证
+            prof, _ = load_profile(ROOT / "profile.yaml", raise_on_error=True)
+            assert prof is not None
+            tmpl_text = (ROOT / "subconverter/tower-main.ini.tmpl").read_text(
+                encoding="utf-8"
+            )
+            rendered_base, r_diags = prof.render_template(tmpl_text)
+            self.assertEqual(r_diags, [])
+
+            expected_matrix = {
+                ("release_bundle", "jsdelivr"): (16, 0, 16, 0),
+                ("release_bundle", "raw"): (16, 16, 0, 0),
+                ("direct", "jsdelivr"): (20, 0, 9, 11),
+                ("direct", "raw"): (20, 9, 0, 11),
+            }
+            for (mode, cdn), (exp_ext, exp_raw, exp_jsd, exp_skk) in expected_matrix.items():
+                rewritten, _ = rewrite_tower_upstreams(
+                    rendered_base, tmpl_text, prof, mode=mode, cdn=cdn
+                )
+                ext = [
+                    l
+                    for l in rewritten.splitlines()
+                    if l.startswith("ruleset=") and (",http://" in l or ",https://" in l)
+                ]
+                self.assertEqual(len(ext), exp_ext, f"mode={mode}, cdn={cdn}")
+                self.assertEqual(
+                    sum(1 for l in ext if "raw.githubusercontent.com" in l), exp_raw
+                )
+                self.assertEqual(
+                    sum(1 for l in ext if "cdn.jsdelivr.net" in l), exp_jsd
+                )
+                self.assertEqual(
+                    sum(1 for l in ext if "ruleset.skk.moe" in l), exp_skk
+                )
+
+            # 5. dist/ + bundle_upstreams + manifest.json 集成校验
+            dist_dir = tmp_p / "dist"
+            ec_b = build_modules.main(
+                [
+                    "--dist-dir",
+                    str(dist_dir),
+                    "--release-ref",
+                    "release-canary",
+                    "--strict",
+                ]
+            )
+            self.assertEqual(ec_b, 0)
+            dist_ini = (dist_dir / "subconverter/tower-main.ini").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                "https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release-canary/rulesets/tier2-direct.list",
+                dist_ini,
+            )
+            self.assertNotIn("@release/", dist_ini)
+
+            ec_u = bundle_upstreams.main(
+                [
+                    "--tmpl",
+                    str(ROOT / "subconverter/tower-main.ini.tmpl"),
+                    "--offline-stub",
+                    str(ROOT / "tests/upstream_stubs.yaml"),
+                    "--out-dir",
+                    str(dist_dir / "rulesets"),
+                    "--dist-dir",
+                    str(dist_dir),
+                ]
+            )
+            self.assertEqual(ec_u, 0)
+            manifest = json.loads(
+                (dist_dir / "manifest.json").read_text(encoding="utf-8")
+            )
+            bundled_entries = [
+                a for a in manifest["artifacts"] if a["category"] == "bundled_ruleset"
+            ]
+            self.assertEqual(len(bundled_entries), 16)
+            for item in bundled_entries:
+                self.assertGreater(item["rule_count"], 0)
+                self.assertGreater(item["bytes"], 0)
+                self.assertTrue(item.get("sources"))
+            self.assertFalse(
+                any(".bundle-meta.json" in a["path"] for a in manifest["artifacts"])
+            )
+
+        # 6. build_modules.py / upstream_plan.py / profile.py 必须零网络依赖（100% 离线确定性）
+        for rel_py in (
+            "scripts/build_modules.py",
+            "scripts/upstream_plan.py",
+            "scripts/profile.py",
+        ):
+            tree = ast.parse((ROOT / rel_py).read_text(encoding="utf-8"))
+            imported: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    imported.update(a.name.split(".")[0] for a in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    imported.add(node.module.split(".")[0])
+            self.assertEqual(
+                imported & {"urllib", "http", "socket", "ssl", "requests", "httpx"},
+                set(),
+                f"{rel_py} 不允许引入网络模块",
+            )
+
+    def test_ci_workflows_bundle_publish_scheduled_refresh_and_watch_isolation(
+        self,
+    ) -> None:
+        build_wf_text = (ROOT / ".github/workflows/build-modules.yml").read_text(
+            encoding="utf-8"
+        )
+        watch_wf_text = (ROOT / ".github/workflows/upstream-watch.yml").read_text(
+            encoding="utf-8"
+        )
+        build_wf = yaml.safe_load(build_wf_text)
+        watch_wf = yaml.safe_load(watch_wf_text)
+
+        # PyYAML 1.1 将顶层 `on:` 解析为布尔键 True
+        on_block = build_wf.get("on", build_wf.get(True, {}))
+        self.assertIn("schedule", on_block)
+        self.assertIn("refresh_release", on_block["workflow_dispatch"]["inputs"])
+
+        # 顶层并发锁不可改动
+        self.assertEqual(
+            build_wf["concurrency"]["group"], "${{ github.workflow }}-${{ github.ref }}"
+        )
+        self.assertEqual(
+            build_wf["concurrency"]["cancel-in-progress"],
+            "${{ github.ref != 'refs/heads/main' }}",
+        )
+
+        # publish-release 接入 bundle_upstreams + --mode bundle 等效门禁
+        pub_runs = "\n".join(
+            s.get("run", "") for s in build_wf["jobs"]["publish-release"]["steps"]
+        )
+        self.assertIn("scripts/bundle_upstreams.py", pub_runs)
+        self.assertIn("--mode bundle", pub_runs)
+        self.assertIn("len(bundled) == 16", pub_runs)
+
+        # refresh-release-upstreams 必须严格锁死 main 分支，支持增量哈希跳过，绝不改动 main
+        ref_job = build_wf["jobs"]["refresh-release-upstreams"]
+        self.assertIn("github.ref == 'refs/heads/main'", ref_job["if"])
+        ref_runs = "\n".join(s.get("run", "") for s in ref_job["steps"])
+        self.assertIn("scripts/bundle_upstreams.py", ref_runs)
+        self.assertIn("--mode bundle", ref_runs)
+        self.assertIn("skipping release branch push", ref_runs)
+        self.assertNotIn("push origin HEAD:refs/heads/main", ref_runs)
+
+        # upstream-watch.yml 严格只读代码权限并验证模板 + 缓存聚合等效性
+        self.assertEqual(watch_wf["permissions"]["contents"], "read")
+        self.assertIn("--ini subconverter/tower-main.ini.tmpl", watch_wf_text)
+        self.assertIn("--from-cache .cache/upstream", watch_wf_text)
+        self.assertIn("--mode bundle", watch_wf_text)
+
+
 if __name__ == "__main__":
     unittest.main()
