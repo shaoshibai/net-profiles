@@ -20,7 +20,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from build_modules import ROOT, TOWER_INI_FILE  # noqa: E402
+from build_modules import ROOT, TOWER_TMPL_FILE  # noqa: E402
 from ir import IP_BASED_TYPES, RuleIR, parse_upstream_content_detailed  # noqa: E402
 from profile import DEFAULT_PROFILE_FILE  # noqa: E402
 from router_sim import DEFAULT_UPSTREAM_CACHE  # noqa: E402
@@ -159,61 +159,20 @@ def _audit_upstream_no_resolve(
     return None
 
 
-def fetch_and_parse_one(
+def validate_upstream_bytes(
     url: str,
-    cache_dir: Path,
+    body: bytes,
     *,
-    timeout: int = DEFAULT_TIMEOUT,
-    retries: int = DEFAULT_RETRIES,
+    http_status: int | None = 200,
+    cache_dir: Path | None = None,
+    write_cache: bool = True,
 ) -> UpstreamCheckResult:
-    """抓取单个上游 URL，执行第 1 层（传输、全文件污染与 no-resolve 语义）检查并写入缓存。"""
+    """对已获取的上游规则字节流执行完整第 1 层熔断校验（空响应、HTML 污染、全文件语法、no-resolve 审计）。"""
     label = short_label(url)
     url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
     cache_name = f"{url_hash}.txt"
-    cache_path = cache_dir / cache_name
 
-    last_err: str | None = None
-    http_status: int | None = None
-    body: bytes | None = None
-
-    for attempt in range(retries + 1):
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": HTTP_USER_AGENT,
-                "Accept": "*/*",
-            },
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                http_status = getattr(resp, "status", resp.getcode())
-                body = resp.read()
-                last_err = None
-                break
-        except urllib.error.HTTPError as exc:
-            http_status = exc.code
-            last_err = f"HTTP {exc.code}: {exc.reason}"
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            last_err = f"network error: {exc}"
-        if attempt < retries:
-            time.sleep(1.0 * (attempt + 1))
-
-    if last_err is not None or body is None:
-        return UpstreamCheckResult(
-            url=url,
-            short_name=label,
-            http_status=http_status,
-            error=last_err or "empty response",
-            fmt="-",
-            valid_rules=0,
-            parsed_ir_rules=0,
-            sha256="",
-            cache_file=None,
-            status="CRITICAL",
-            reason=last_err or "download failed",
-        )
-
-    if http_status != 200:
+    if http_status is not None and http_status != 200:
         return UpstreamCheckResult(
             url=url,
             short_name=label,
@@ -316,7 +275,11 @@ def fetch_and_parse_one(
             reason=no_resolve_err,
         )
 
-    cache_path.write_bytes(body)
+    written_cache: str | None = None
+    if write_cache and cache_dir is not None:
+        (cache_dir / cache_name).write_bytes(body)
+        written_cache = cache_name
+
     return UpstreamCheckResult(
         url=url,
         short_name=label,
@@ -326,10 +289,70 @@ def fetch_and_parse_one(
         valid_rules=valid_count,
         parsed_ir_rules=len(parsed_rules),
         sha256=body_sha,
-        cache_file=cache_name,
+        cache_file=written_cache,
         unrecognized_lines=0,
         status="OK",
         reason="",
+    )
+
+
+def fetch_and_parse_one(
+    url: str,
+    cache_dir: Path,
+    *,
+    timeout: int = DEFAULT_TIMEOUT,
+    retries: int = DEFAULT_RETRIES,
+) -> UpstreamCheckResult:
+    """抓取单个上游 URL，执行第 1 层（传输、全文件污染与 no-resolve 语义）检查并写入缓存。"""
+    label = short_label(url)
+
+    last_err: str | None = None
+    http_status: int | None = None
+    body: bytes | None = None
+
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": HTTP_USER_AGENT,
+                "Accept": "*/*",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                http_status = getattr(resp, "status", resp.getcode())
+                body = resp.read()
+                last_err = None
+                break
+        except urllib.error.HTTPError as exc:
+            http_status = exc.code
+            last_err = f"HTTP {exc.code}: {exc.reason}"
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_err = f"network error: {exc}"
+        if attempt < retries:
+            time.sleep(1.0 * (attempt + 1))
+
+    if last_err is not None or body is None:
+        return UpstreamCheckResult(
+            url=url,
+            short_name=label,
+            http_status=http_status,
+            error=last_err or "empty response",
+            fmt="-",
+            valid_rules=0,
+            parsed_ir_rules=0,
+            sha256="",
+            cache_file=None,
+            status="CRITICAL",
+            reason=last_err or "download failed",
+        )
+
+    return validate_upstream_bytes(
+        url,
+        body,
+        http_status=http_status,
+        cache_dir=cache_dir,
+        write_cache=True,
     )
 
 
@@ -496,8 +519,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--ini",
         type=Path,
-        default=TOWER_INI_FILE,
-        help="读取上游 URL 的 tower-main.ini 路径",
+        default=TOWER_TMPL_FILE,
+        help="读取原始上游 URL 的模板/INI 路径（默认 subconverter/tower-main.ini.tmpl）",
     )
     parser.add_argument(
         "--cache-dir",

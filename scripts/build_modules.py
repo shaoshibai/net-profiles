@@ -44,6 +44,11 @@ from profile import (  # noqa: E402
     ProfileConfig,
     load_profile,
 )
+from upstream_plan import (  # noqa: E402
+    plan_upstream_buckets,
+    resolve_bucket_url,
+    rewrite_tower_upstreams,
+)
 from validator import validate_rules, validate_security_invariants  # noqa: E402
 
 ROOT = SCRIPT_DIR.parent
@@ -490,7 +495,9 @@ def compile_pipeline(
             return {
                 "profile": None,
                 "cfg": None,
+                "tower_tmpl_text": "",
                 "rendered_tower_base": "",
+                "upstream_buckets": [],
                 "apns_pure_ir": [],
                 "apns_5223_ir": None,
                 "quic_block_ir": None,
@@ -510,11 +517,17 @@ def compile_pipeline(
     direct_policy = profile.policy("direct")
     proxy_policy = profile.policy("proxy")
 
-    # 1. 内存渲染 tower-main.ini.tmpl
+    # 1. 内存渲染 tower-main.ini.tmpl 并规划离线确定性上游聚合桶
+    tower_tmpl_text = (
+        tower_tmpl_file.read_text(encoding="utf-8") if tower_tmpl_file.exists() else ""
+    )
     rendered_tower_base, tmpl_diags = render_tower_template(
         profile, tmpl_path=tower_tmpl_file, root=root
     )
     all_diags.extend(tmpl_diags)
+    upstream_buckets = (
+        plan_upstream_buckets(tower_tmpl_text) if tower_tmpl_text else []
+    )
 
     # 2. 解析单一纯规则源 rules/apns.list
     if not apns_file.exists():
@@ -638,7 +651,9 @@ def compile_pipeline(
     return {
         "profile": profile,
         "cfg": cfg,
+        "tower_tmpl_text": tower_tmpl_text,
         "rendered_tower_base": rendered_tower_base,
+        "upstream_buckets": upstream_buckets,
         "apns_pure_ir": apns_pure_ir,
         "apns_5223_ir": apns_5223_ir,
         "quic_block_ir": quic_block_ir,
@@ -1298,6 +1313,12 @@ def render_synced_tower_ini(
     lowered_apns: list[LoweredRule],
     lowered_direct: list[LoweredRule],
     lowered_extra_proxy: list[LoweredRule] = (),
+    *,
+    tmpl_text: str | None = None,
+    profile: ProfileConfig | None = None,
+    upstream_mode: str | None = None,
+    upstream_cdn: str | None = None,
+    bundle_ref: str | None = None,
 ) -> str:
     apns_block = "\n".join(render_subconverter_ruleset(r) for r in lowered_apns)
     updated = replace_sync_block(
@@ -1325,6 +1346,16 @@ def render_synced_tower_ini(
                 updated = updated.replace(tier4_anchor, extra_block + tier4_anchor, 1)
             else:
                 updated = updated.rstrip("\n") + "\n\n" + extra_block
+
+    if profile is not None and tmpl_text is not None:
+        updated, _ = rewrite_tower_upstreams(
+            updated,
+            tmpl_text,
+            profile,
+            mode=upstream_mode,
+            cdn=upstream_cdn,
+            release_ref=bundle_ref,
+        )
 
     return updated
 
@@ -1469,9 +1500,10 @@ def collect_artifact_metadata(
         {
             "label": "塔台 / Subconverter 主模板",
             "path": "subconverter/tower-main.ini",
-            "role": f"5 级分流主模板（含独立 `{profile.policy('apns')}` fallback 组）",
+            "role": f"5 级分流主模板（含独立 `{profile.policy('apns')}` fallback 组，上游模式 `{profile.upstream.mode}` / `{profile.upstream.cdn}`）",
             "rule_count": len(result["tower_inline_ir"]),
             "subscribe_url": profile.repo.raw_url("subconverter/tower-main.ini"),
+            "jsdelivr_url": profile.repo.jsdelivr_url("subconverter/tower-main.ini"),
             "import_note": "供塔台 / Subconverter 拉取导出各端完整主配置",
         },
         {
@@ -1480,6 +1512,7 @@ def collect_artifact_metadata(
             "role": "全端复用无策略名纯规则源（域名 + 5 段 Push CIDR）",
             "rule_count": len(result["apns_pure_ir"]),
             "subscribe_url": profile.repo.raw_url("rules/apns.list"),
+            "jsdelivr_url": profile.repo.jsdelivr_url("rules/apns.list"),
             "import_note": "可独立作为 rule-set 引用；5223 补漏由各端 apns-guard 注入",
         },
     ]
@@ -1525,6 +1558,9 @@ def collect_artifact_metadata(
                     "skipped_count": len(buckets.skipped),
                     "skipped_types": skipped_types,
                     "release_url": profile.repo.raw_url(rel_mrs, ref="release"),
+                    "jsdelivr_release_url": profile.repo.jsdelivr_url(
+                        rel_mrs, ref="release"
+                    ),
                     "usage_note": mrs_usage_notes.get((group_name, "domain"), ""),
                 }
             )
@@ -1539,9 +1575,31 @@ def collect_artifact_metadata(
                     "skipped_count": len(buckets.skipped),
                     "skipped_types": skipped_types,
                     "release_url": profile.repo.raw_url(rel_mrs, ref="release"),
+                    "jsdelivr_release_url": profile.repo.jsdelivr_url(
+                        rel_mrs, ref="release"
+                    ),
                     "usage_note": mrs_usage_notes.get((group_name, "ipcidr"), ""),
                 }
             )
+
+    upstream_buckets_meta: list[dict[str, Any]] = []
+    for b in result["upstream_buckets"]:
+        upstream_buckets_meta.append(
+            {
+                "bucket_id": b.bucket_id,
+                "filename": b.filename,
+                "path": b.rel_path(profile.upstream.ruleset_dir),
+                "tier": b.tier,
+                "policy_key": b.policy_key,
+                "policy_name": profile.policies.get(b.policy_key, b.policy_key),
+                "source_count": len(b.source_urls),
+                "source_labels": list(b.source_labels),
+                "source_urls": list(b.source_urls),
+                "release_url": resolve_bucket_url(b, profile),
+                "raw_release_url": resolve_bucket_url(b, profile, cdn="raw"),
+                "jsdelivr_release_url": resolve_bucket_url(b, profile, cdn="jsdelivr"),
+            }
+        )
 
     return {
         "repo_slug": profile.repo.slug,
@@ -1549,9 +1607,19 @@ def collect_artifact_metadata(
         "ir_rule_count": ir_rule_count,
         "target_count": len(profile.targets),
         "module_count": sum(len(c["files"]) for c in client_artifacts),
+        "upstream_mode": profile.upstream.mode,
+        "upstream_cdn": profile.upstream.cdn,
+        "upstream_release_ref": profile.upstream.release_ref,
+        "upstream_ruleset_dir": profile.upstream.ruleset_dir,
+        "upstream_original_count": sum(
+            len(b.source_urls) for b in result["upstream_buckets"]
+        ),
+        "upstream_bucket_count": len(upstream_buckets_meta),
+        "tower_jsdelivr_url": profile.repo.jsdelivr_url("subconverter/tower-main.ini"),
         "core_artifacts": core_artifacts,
         "client_artifacts": client_artifacts,
         "mrs_artifacts": mrs_artifacts,
+        "upstream_buckets": upstream_buckets_meta,
     }
 
 
@@ -1583,6 +1651,8 @@ def _artifact_category(rel_posix: str) -> str:
         return "module"
     if rel_posix.startswith("rules/"):
         return "ruleset"
+    if rel_posix.startswith("rulesets/"):
+        return "bundled_ruleset"
     if rel_posix.startswith("subconverter/"):
         return "subconverter"
     if rel_posix.startswith("mrs/"):
@@ -1597,12 +1667,18 @@ def write_manifest(
     rule_counts: dict[str, int],
     self_raw_rewrites: int,
     mrs_meta_path: Path | None = None,
+    bundle_meta_path: Path | None = None,
 ) -> Path:
     """扫描 dist_dir 中全部发布产物（排除隐藏目录与 manifest.json 自身）生成 manifest.json。"""
     mrs_targets: dict[str, dict[str, Any]] = {}
     if mrs_meta_path and mrs_meta_path.exists():
         meta_doc = json.loads(mrs_meta_path.read_text(encoding="utf-8"))
         mrs_targets = meta_doc.get("mrs_targets", {})
+
+    bundle_buckets: dict[str, dict[str, Any]] = {}
+    if bundle_meta_path and bundle_meta_path.exists():
+        b_doc = json.loads(bundle_meta_path.read_text(encoding="utf-8"))
+        bundle_buckets = b_doc.get("buckets", {})
 
     artifacts: list[dict[str, Any]] = []
     for file_path in sorted(dist_dir.rglob("*")):
@@ -1631,6 +1707,15 @@ def write_manifest(
                 entry["behavior"] = "ipcidr"
             if "rule_count" in meta:
                 entry["rule_count"] = meta["rule_count"]
+        elif rel_posix.startswith("rulesets/"):
+            fname = file_path.name
+            bmeta = bundle_buckets.get(fname, {})
+            if "tier" in bmeta:
+                entry["tier"] = bmeta["tier"]
+            if "rule_count" in bmeta:
+                entry["rule_count"] = bmeta["rule_count"]
+            if "sources" in bmeta:
+                entry["sources"] = bmeta["sources"]
         artifacts.append(entry)
 
     manifest = {
@@ -1651,8 +1736,13 @@ def write_manifest(
     return manifest_path
 
 
-def finalize_manifest(dist_dir: Path, *, mrs_meta_path: Path | None = None) -> Path:
-    """在 .mrs 编译完成后刷新 dist/manifest.json，补全 mrs/*.mrs 的大小、条数与 sha256。"""
+def finalize_manifest(
+    dist_dir: Path,
+    *,
+    mrs_meta_path: Path | None = None,
+    bundle_meta_path: Path | None = None,
+) -> Path:
+    """在 .mrs 与 rulesets/*.list 编译完成后刷新 dist/manifest.json，补全字节大小、条数与 sha256。"""
     manifest_path = dist_dir / "manifest.json"
     existing: dict[str, Any] = {}
     if manifest_path.exists():
@@ -1664,12 +1754,14 @@ def finalize_manifest(dist_dir: Path, *, mrs_meta_path: Path | None = None) -> P
         if "path" in item and "rule_count" in item
     }
     meta_candidate = mrs_meta_path or (dist_dir / ".mrs-src" / "meta.json")
+    bundle_candidate = bundle_meta_path or (dist_dir / ".bundle-meta.json")
     return write_manifest(
         dist_dir,
         release_ref=existing.get("release_ref"),
         rule_counts=existing_rule_counts,
         self_raw_rewrites=int(existing.get("self_raw_url_rewrites", 0)),
         mrs_meta_path=meta_candidate if meta_candidate.exists() else None,
+        bundle_meta_path=bundle_candidate if bundle_candidate.exists() else None,
     )
 
 
@@ -1985,6 +2077,9 @@ def main(argv: list[str] | None = None) -> int:
         lowered["subconverter"]["apns"],
         lowered["subconverter"]["synced_direct"],
         lowered["subconverter"]["extra_proxy"],
+        tmpl_text=result["tower_tmpl_text"],
+        profile=profile,
+        bundle_ref=profile.upstream.release_ref,
     )
 
     if args.check_sync:

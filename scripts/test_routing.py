@@ -103,13 +103,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--mode",
         default="stub",
-        choices=("stub", "online"),
-        help="外部规则集加载模式（stub 离线确定性样本 / online 真实上游缓存快照）",
+        choices=("stub", "online", "bundle"),
+        help="外部规则集加载模式（stub 离线 20 源样本 / online 真实 20 源快照 / bundle 预聚合 16 桶 rulesets/*.list）",
     )
     parser.add_argument(
         "--upstream-cache",
         default=str(DEFAULT_UPSTREAM_CACHE.relative_to(ROOT)),
         help="online 模式读取上游真实快照的缓存目录（默认 .cache/upstream）",
+    )
+    parser.add_argument(
+        "--bundle-dir",
+        default=None,
+        help="bundle 模式读取预聚合 rulesets/*.list 的目录（如 dist/rulesets）",
     )
     parser.add_argument(
         "--ini",
@@ -155,6 +160,14 @@ def main(argv: list[str] | None = None) -> int:
     upstream_cache = Path(args.upstream_cache)
     if not upstream_cache.is_absolute():
         upstream_cache = ROOT / upstream_cache
+    bundle_dir: Path | None = None
+    if args.bundle_dir is not None:
+        bundle_dir = Path(args.bundle_dir)
+        if not bundle_dir.is_absolute():
+            bundle_dir = ROOT / bundle_dir
+    if args.mode == "bundle" and bundle_dir is None:
+        print("ERROR: --mode bundle 需要配合 --bundle-dir <rulesets目录>", file=sys.stderr)
+        return 1
 
     profile, prof_diags = load_profile(
         profile_path, root=ROOT, raise_on_error=False
@@ -191,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
                 client=client,
                 stubs_path=stubs_path,
                 upstream_cache=upstream_cache,
+                bundle_dir=bundle_dir,
                 root=ROOT,
             )
             simulators[client] = RoutingSimulator(rules, env)

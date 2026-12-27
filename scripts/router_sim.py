@@ -389,8 +389,9 @@ def _load_upstream_stubs(stubs_path: Path) -> dict[str, list[tuple[str, int]]]:
     return result
 
 
-# 进程内缓存：避免在 6 端矩阵回归时重复解析同一份 3 万+行的真实上游缓存文件
+# 进程内缓存：避免在 6 端矩阵回归时重复解析同一份 3 万+行的真实上游缓存或聚合桶文件
 _ONLINE_PARSE_CACHE: dict[tuple[str, int, str, int], list[RuleIR]] = {}
+_BUNDLE_PARSE_CACHE: dict[tuple[str, int, str, int], list[RuleIR]] = {}
 
 
 def _load_upstream_cached_rules(
@@ -432,6 +433,38 @@ def _load_upstream_cached_rules(
     return parsed
 
 
+def _load_bundled_ruleset(
+    url: str,
+    bundle_dir: Path,
+    *,
+    policy: str,
+    tier: int,
+) -> list[RuleIR]:
+    """从 --bundle-dir 目录按桶文件名加载预聚合 rulesets/*.list 并解析为 RuleIR。"""
+    fname = url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+    bucket_path = bundle_dir / fname
+    if not bucket_path.is_file():
+        raise FileNotFoundError(
+            f"聚合模式缺少规则桶文件（{url}）：未找到 {bucket_path}\n"
+            f"请先执行 python3 scripts/bundle_upstreams.py --out-dir {bundle_dir}"
+        )
+
+    mtime_ns = bucket_path.stat().st_mtime_ns
+    cache_key = (str(bucket_path), mtime_ns, policy, tier)
+    if cache_key in _BUNDLE_PARSE_CACHE:
+        return _BUNDLE_PARSE_CACHE[cache_key]
+
+    text = bucket_path.read_text(encoding="utf-8", errors="replace")
+    parsed, _, _ = parse_upstream_content(
+        text,
+        source_name=f"rulesets/{fname}",
+        policy=policy,
+        tier=tier,
+    )
+    _BUNDLE_PARSE_CACHE[cache_key] = parsed
+    return parsed
+
+
 def assemble_rules_from_tower_ini(
     ini_path: Path | str | None = None,
     *,
@@ -441,22 +474,29 @@ def assemble_rules_from_tower_ini(
     client: str | None = None,
     stubs_path: Path | str = DEFAULT_STUBS_FILE,
     upstream_cache: Path | str = DEFAULT_UPSTREAM_CACHE,
+    bundle_dir: Path | str | None = None,
     root: Path = ROOT,
 ) -> list[RuleIR]:
     """基于 active Profile 从 subconverter/tower-main.ini.tmpl（或指定 INI）按 5 级结构汇编可执行规则流。
 
     - profile / profile_path：指定当前生效的个人拓扑配置（默认 profile.yaml），在内存中渲染
       subconverter/tower-main.ini.tmpl 与各端前置模块，确保 Fork Profile 模拟的是真实渲染后的规则流；
-    - mode="stub"：外部远程规则集从 tests/upstream_stubs.yaml 加载离线确定性样本；
-    - mode="online"：外部远程规则集从 upstream_cache（如 .cache/upstream）加载真实上游快照；
+    - mode="stub"：外部远程规则集（20 源）从 tests/upstream_stubs.yaml 加载离线确定性样本；
+    - mode="online"：外部远程规则集（20 源）从 upstream_cache（如 .cache/upstream）加载真实上游快照；
+    - mode="bundle"：渲染 release_bundle 聚合版 INI（16 桶）并从 bundle_dir 加载预聚合 rulesets/*.list；
     - client 指定具体运行端（如 surge / egern / shadowrocket / stash / mihomo / mihomo_desktop）时，
       会自动前置该端经方言门禁编译出的模块规则（apns-guard / QUIC 拦截 / 桌面进程直连），
       真实复现各端运行时规则叠加顺序。
     """
     stubs_file = Path(stubs_path)
     cache_dir = Path(upstream_cache)
-    if mode not in ("stub", "online"):
-        raise ValueError(f"仅支持 mode='stub' 或 mode='online'，收到 mode='{mode}'")
+    resolved_bundle_dir = Path(bundle_dir) if bundle_dir is not None else None
+    if mode not in ("stub", "online", "bundle"):
+        raise ValueError(
+            f"仅支持 mode='stub' / 'online' / 'bundle'，收到 mode='{mode}'"
+        )
+    if mode == "bundle" and resolved_bundle_dir is None:
+        raise ValueError("mode='bundle' 必须显式指定 bundle_dir（指向 rulesets/ 目录）")
 
     if profile is None:
         loaded_profile, _ = load_profile(profile_path, root=root, raise_on_error=True)
@@ -497,16 +537,34 @@ def assemble_rules_from_tower_ini(
         explicit_ini = Path(ini_path)
         if not explicit_ini.is_absolute():
             explicit_ini = root / explicit_ini
-        if explicit_ini.resolve() != TOWER_INI_FILE.resolve():
+        if explicit_ini.resolve() not in (
+            TOWER_INI_FILE.resolve(),
+            TOWER_TMPL_FILE.resolve(),
+        ):
             use_rendered_template = False
 
     if use_rendered_template:
-        ini_text = render_synced_tower_ini(
-            compiled["rendered_tower_base"],
-            compiled["lowered"]["subconverter"]["apns"],
-            compiled["lowered"]["subconverter"]["synced_direct"],
-            compiled["lowered"]["subconverter"]["extra_proxy"],
-        )
+        if mode == "bundle":
+            ini_text = render_synced_tower_ini(
+                compiled["rendered_tower_base"],
+                compiled["lowered"]["subconverter"]["apns"],
+                compiled["lowered"]["subconverter"]["synced_direct"],
+                compiled["lowered"]["subconverter"]["extra_proxy"],
+                tmpl_text=compiled["tower_tmpl_text"],
+                profile=profile,
+                upstream_mode="release_bundle",
+            )
+        else:
+            ini_text = render_synced_tower_ini(
+                compiled["rendered_tower_base"],
+                compiled["lowered"]["subconverter"]["apns"],
+                compiled["lowered"]["subconverter"]["synced_direct"],
+                compiled["lowered"]["subconverter"]["extra_proxy"],
+                tmpl_text=compiled["tower_tmpl_text"],
+                profile=profile,
+                upstream_mode="direct",
+                upstream_cdn="raw",
+            )
         rel_ini = (
             str(TOWER_TMPL_FILE.relative_to(root))
             if TOWER_TMPL_FILE.is_relative_to(root)
@@ -615,7 +673,7 @@ def assemble_rules_from_tower_ini(
                     )
                     if not rule.only_targets or client is None or client in rule.only_targets:
                         assembled.append(rule)
-            else:
+            elif mode == "online":
                 online_rules = _load_upstream_cached_rules(
                     target,
                     cache_dir,
@@ -624,6 +682,17 @@ def assemble_rules_from_tower_ini(
                     tier=current_tier,
                 )
                 assembled.extend(online_rules)
+            else:
+                assert resolved_bundle_dir is not None
+                bundled_rules = _load_bundled_ruleset(
+                    target,
+                    resolved_bundle_dir,
+                    policy=policy,
+                    tier=current_tier,
+                )
+                for rule in bundled_rules:
+                    if not rule.only_targets or client is None or client in rule.only_targets:
+                        assembled.append(rule)
         else:
             local_path = (root / target).resolve()
             if not local_path.exists():
