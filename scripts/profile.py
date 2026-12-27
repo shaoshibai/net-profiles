@@ -62,8 +62,48 @@ REQUIRED_POLICY_KEYS: tuple[str, ...] = (
 
 REQUIRED_MODULE_KEYS: tuple[str, ...] = ("security", "apns")
 
+SUPPORTED_UPSTREAM_MODES: frozenset[str] = frozenset({"release_bundle", "direct"})
+SUPPORTED_UPSTREAM_CDNS: frozenset[str] = frozenset({"jsdelivr", "raw"})
+
 _TEMPLATE_POLICY_RE = re.compile(r"\$\{policy\.([A-Za-z0-9_]+)\}")
 _UNRESOLVED_PLACEHOLDER_RE = re.compile(r"\$\{policy\.[^}]*\}")
+_RAW_GITHUB_URL_RE = re.compile(
+    r"^https://raw\.githubusercontent\.com/"
+    r"(?P<owner>[^/]+)/(?P<repo>[^/]+)/"
+    r"(?:refs/(?:heads|tags)/)?"
+    r"(?P<ref>[^/]+)/(?P<path>.+)$"
+)
+_SAFE_DIR_RE = re.compile(r"^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$")
+
+
+def strip_git_ref_prefix(ref: str) -> str:
+    """剥离 refs/heads/ 或 refs/tags/ 前缀，得到可供 jsDelivr `@ref` 使用的干净引用名。"""
+    cleaned = ref.strip().strip("/")
+    for prefix in ("refs/heads/", "refs/tags/"):
+        if cleaned.startswith(prefix):
+            return cleaned[len(prefix) :]
+    return cleaned
+
+
+def raw_github_url_to_jsdelivr(url: str) -> str:
+    """将 raw.githubusercontent.com 链接转换为 cdn.jsdelivr.net/gh/...（自动剥离 refs/heads/ 与 refs/tags/）。"""
+    m = _RAW_GITHUB_URL_RE.match(url.strip())
+    if not m:
+        return url
+    return (
+        f"https://cdn.jsdelivr.net/gh/"
+        f"{m.group('owner')}/{m.group('repo')}@{m.group('ref')}/{m.group('path')}"
+    )
+
+
+@dataclass(frozen=True)
+class UpstreamConfig:
+    """上游外部规则集分发配置（缺省时向后兼容默认 release_bundle + jsdelivr）。"""
+
+    mode: str = "release_bundle"  # "release_bundle" | "direct"
+    cdn: str = "jsdelivr"  # "jsdelivr" | "raw"
+    release_ref: str = "release"
+    ruleset_dir: str = "rulesets"
 
 
 @dataclass(frozen=True)
@@ -79,11 +119,25 @@ class RepoConfig:
         return f"{self.owner}/{self.name}"
 
     def raw_url(self, rel_path: str, *, ref: str | None = None) -> str:
-        chosen_ref = (ref or self.subscribe_ref).strip("/")
+        chosen_ref = strip_git_ref_prefix(ref or self.subscribe_ref)
         base = self.raw_base.format(
             owner=self.owner, name=self.name, ref=chosen_ref
         ).rstrip("/")
         return f"{base}/{rel_path.lstrip('/')}"
+
+    def jsdelivr_url(self, rel_path: str, *, ref: str | None = None) -> str:
+        chosen_ref = strip_git_ref_prefix(ref or self.subscribe_ref)
+        return (
+            f"https://cdn.jsdelivr.net/gh/"
+            f"{self.owner}/{self.name}@{chosen_ref}/{rel_path.lstrip('/')}"
+        )
+
+    def asset_url(
+        self, rel_path: str, *, ref: str | None = None, cdn: str = "raw"
+    ) -> str:
+        if cdn == "jsdelivr":
+            return self.jsdelivr_url(rel_path, ref=ref)
+        return self.raw_url(rel_path, ref=ref)
 
 
 @dataclass(frozen=True)
@@ -139,6 +193,7 @@ class ProfileConfig:
     modules: Mapping[str, ModuleMeta]
     targets: tuple[TargetConfig, ...]
     extensions: ExtensionsConfig
+    upstream: UpstreamConfig = field(default_factory=UpstreamConfig)
 
     def policy(self, key: str) -> str:
         if key not in self.policies:
@@ -155,33 +210,46 @@ class ProfileConfig:
     def module_meta(self, module_key: str, client: str) -> tuple[str, str, str]:
         return self.modules[module_key].resolve_for(client)
 
+    def _known_self_refs(self) -> list[str]:
+        return sorted(
+            {
+                strip_git_ref_prefix(self.repo.source_ref),
+                strip_git_ref_prefix(self.repo.subscribe_ref),
+                strip_git_ref_prefix(self.upstream.release_ref),
+                "main",
+                "ai-sandbox",
+                "release",
+            }
+        )
+
     def build_self_raw_url_regex(self) -> re.Pattern[str]:
         """基于 repo.owner 与 repo.name 动态构造指向本仓库自身的 GitHub Raw URL 正则。"""
         slug = re.escape(self.repo.slug)
-        # 匹配当前 source_ref / subscribe_ref / main / ai-sandbox 分支段，绝不误伤第三方仓库
-        refs = sorted(
-            {
-                self.repo.source_ref.strip("/"),
-                self.repo.subscribe_ref.strip("/"),
-                "main",
-                "ai-sandbox",
-            }
-        )
-        ref_alt = "|".join(re.escape(r) for r in refs if r)
+        ref_alt = "|".join(re.escape(r) for r in self._known_self_refs() if r)
         return re.compile(
             rf"(https://raw\.githubusercontent\.com/{slug}/)"
-            rf"(?:refs/heads/)?(?:{ref_alt})/"
+            rf"(?:refs/(?:heads|tags)/)?(?:{ref_alt})/"
+        )
+
+    def build_self_jsdelivr_url_regex(self) -> re.Pattern[str]:
+        """基于 repo.owner 与 repo.name 动态构造指向本仓库自身的 jsDelivr URL 正则。"""
+        slug = re.escape(self.repo.slug)
+        ref_alt = "|".join(re.escape(r) for r in self._known_self_refs() if r)
+        return re.compile(
+            rf"(https://cdn\.jsdelivr\.net/gh/{slug}@)"
+            rf"(?:{ref_alt})/"
         )
 
     def rewrite_self_raw_urls(
         self, content: str, release_ref: str | None
     ) -> tuple[str, int]:
-        """仅重写指向本仓库自身的 GitHub Raw URL 分支段（/main/ -> /<release_ref>/）。"""
+        """仅重写指向本仓库自身的 GitHub Raw / jsDelivr URL 分支段（绝不误伤第三方源）。"""
         if not release_ref:
             return content, 0
-        ref = release_ref.strip("/")
-        pattern = self.build_self_raw_url_regex()
-        return pattern.subn(rf"\g<1>{ref}/", content)
+        ref = strip_git_ref_prefix(release_ref)
+        out1, n1 = self.build_self_raw_url_regex().subn(rf"\g<1>{ref}/", content)
+        out2, n2 = self.build_self_jsdelivr_url_regex().subn(rf"\g<1>{ref}/", out1)
+        return out2, n1 + n2
 
     def render_template(
         self, template_text: str, *, template_file: str = "subconverter/tower-main.ini.tmpl"
@@ -469,6 +537,50 @@ def load_profile(
                 else:
                     bucket.append(f_str)
 
+    # 7. upstream 可选配置块校验（缺失时 100% 向后兼容回退默认值）
+    upstream_raw = raw.get("upstream")
+    upstream_cfg = UpstreamConfig()
+    if upstream_raw is not None:
+        if not isinstance(upstream_raw, dict):
+            diags.append(_err(rel_file, "upstream 必须为映射对象"))
+        else:
+            u_mode = str(upstream_raw.get("mode", UpstreamConfig.mode)).strip()
+            u_cdn = str(upstream_raw.get("cdn", UpstreamConfig.cdn)).strip()
+            u_ref = strip_git_ref_prefix(
+                str(upstream_raw.get("release_ref", UpstreamConfig.release_ref))
+            )
+            u_dir = str(
+                upstream_raw.get("ruleset_dir", UpstreamConfig.ruleset_dir)
+            ).strip().strip("/")
+            if u_mode not in SUPPORTED_UPSTREAM_MODES:
+                diags.append(
+                    _err(
+                        rel_file,
+                        f"upstream.mode='{u_mode}' 非法（允许：{sorted(SUPPORTED_UPSTREAM_MODES)}）",
+                    )
+                )
+            if u_cdn not in SUPPORTED_UPSTREAM_CDNS:
+                diags.append(
+                    _err(
+                        rel_file,
+                        f"upstream.cdn='{u_cdn}' 非法（允许：{sorted(SUPPORTED_UPSTREAM_CDNS)}）",
+                    )
+                )
+            if not u_ref or "/" in u_ref or ".." in u_ref:
+                diags.append(
+                    _err(rel_file, f"upstream.release_ref='{u_ref}' 必须为合法分支/标签名")
+                )
+            if not u_dir or ".." in u_dir.split("/") or not _SAFE_DIR_RE.match(u_dir):
+                diags.append(
+                    _err(rel_file, f"upstream.ruleset_dir='{u_dir}' 必须为合法相对目录名")
+                )
+            upstream_cfg = UpstreamConfig(
+                mode=u_mode,
+                cdn=u_cdn,
+                release_ref=u_ref,
+                ruleset_dir=u_dir,
+            )
+
     if diags:
         if raise_on_error:
             raise ProfileValidationError(diags)
@@ -486,6 +598,7 @@ def load_profile(
             extra_direct_files=tuple(extra_direct),
             extra_proxy_files=tuple(extra_proxy),
         ),
+        upstream=upstream_cfg,
     )
     return cfg, []
 
@@ -497,7 +610,7 @@ def verify_fork_isolation(
 ) -> list[str]:
     """校验 Fork 渲染产物彻底脱敏：仅包含 Fork 目标标识，不含默认仓库 slug、个人非 ASCII 策略名或 U+FE0F。
 
-    注意：使用组合串 `owner/name`（`repo.slug`）及 `github.com/<owner>/` 匹配仓库标识，
+    注意：使用组合串 `owner/name`（`repo.slug`）及 `github.com/<owner>/` / `jsdelivr.net/gh/<owner>/` 匹配仓库标识，
     避免当 `repo.name` 取 `"rules"` 等常见单词时对 `rules/apns.list` 或 `+rules:` 产生子串误报。
     """
     errors: list[str] = []
@@ -511,6 +624,7 @@ def verify_fork_isolation(
     if default_profile.repo.owner != fork_profile.repo.owner:
         forbidden_tokens.append(f"github.com/{default_profile.repo.owner}/")
         forbidden_tokens.append(f"githubusercontent.com/{default_profile.repo.owner}/")
+        forbidden_tokens.append(f"jsdelivr.net/gh/{default_profile.repo.owner}/")
 
     for val in default_profile.policies.values():
         if not val.isascii() and val not in fork_policy_values:
