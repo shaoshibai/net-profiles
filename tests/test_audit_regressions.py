@@ -1514,5 +1514,371 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
         )
 
 
+class UpstreamResilienceAndMirrorFallbackTests(unittest.TestCase):
+    """方案 B 抗 503 加固：按域名并发限流、指数退避+抖动、受控 jsDelivr 镜像回退红线与镜像投毒熔断。"""
+
+    def test_default_host_limits_and_mirror_resolver_scope(self) -> None:
+        from check_upstream import (
+            DEFAULT_HOST_LIMITER,
+            PER_HOST_CONCURRENCY,
+            TRANSIENT_HTTP_CODES,
+            resolve_mirror_url,
+        )
+
+        # raw.githubusercontent.com 并发上限 <= 2
+        self.assertIn("raw.githubusercontent.com", PER_HOST_CONCURRENCY)
+        self.assertLessEqual(PER_HOST_CONCURRENCY["raw.githubusercontent.com"], 2)
+        self.assertEqual(
+            DEFAULT_HOST_LIMITER.limit_for("raw.githubusercontent.com"),
+            PER_HOST_CONCURRENCY["raw.githubusercontent.com"],
+        )
+        # 瞬时可重试状态码集合精确匹配
+        self.assertEqual(TRANSIENT_HTTP_CODES, frozenset({429, 502, 503, 504}))
+
+        # 仅 raw.githubusercontent.com 允许推导 jsDelivr 镜像，非 GitHub 域名返回 None
+        self.assertEqual(
+            resolve_mirror_url(
+                "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/spotify.list"
+            ),
+            "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/spotify.list",
+        )
+        self.assertIsNone(
+            resolve_mirror_url("https://ruleset.skk.moe/Clash/non_ip/cdn.txt")
+        )
+
+    def test_503_exponential_backoff_and_controlled_mirror_fallback_succeeds(self) -> None:
+        from contextlib import redirect_stdout
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import io
+        import threading
+        from check_upstream import evaluate_against_baseline, fetch_and_parse_one
+
+        primary_hits = 0
+        mirror_hits = 0
+        healthy_rules = (
+            b"DOMAIN-SUFFIX,spotify.com\n"
+            b"DOMAIN-SUFFIX,scdn.co\n"
+            b"DOMAIN-SUFFIX,spotilocal.com\n"
+        )
+
+        class _Primary503(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                nonlocal primary_hits
+                primary_hits += 1
+                body = b"Backend.max_conn reached"
+                self.send_response(503)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+        class _Mirror200(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                nonlocal mirror_hits
+                mirror_hits += 1
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(healthy_rules)))
+                self.end_headers()
+                self.wfile.write(healthy_rules)
+
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+        p_srv = HTTPServer(("127.0.0.1", 0), _Primary503)
+        m_srv = HTTPServer(("127.0.0.1", 0), _Mirror200)
+        p_url = f"http://127.0.0.1:{p_srv.server_address[1]}/classical/spotify.list"
+        m_url = f"http://127.0.0.1:{m_srv.server_address[1]}/classical/spotify.list"
+        t1 = threading.Thread(target=p_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t2 = threading.Thread(target=m_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t1.start()
+        t2.start()
+
+        sleeps: list[float] = []
+        buf = io.StringIO()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cache_dir = Path(tmp) / "cache"
+                cache_dir.mkdir()
+                with redirect_stdout(buf):
+                    res = fetch_and_parse_one(
+                        p_url,
+                        cache_dir,
+                        retries=3,
+                        backoff_base=1.0,
+                        mirror_resolver=lambda u: m_url if u == p_url else None,
+                        sleep_fn=sleeps.append,
+                    )
+
+                # 主源应经历 1 次首次请求 + 3 次指数退避重试 = 4 次
+                self.assertEqual(primary_hits, 4)
+                self.assertEqual(len(sleeps), 3)
+                # 指数退避基数 1, 2, 4 且带正向抖动（[1.0, 1.5], [2.0, 3.0], [4.0, 6.0]）
+                self.assertTrue(1.0 <= sleeps[0] <= 1.5, f"unexpected sleep[0]={sleeps[0]}")
+                self.assertTrue(2.0 <= sleeps[1] <= 3.0, f"unexpected sleep[1]={sleeps[1]}")
+                self.assertTrue(4.0 <= sleeps[2] <= 6.0, f"unexpected sleep[2]={sleeps[2]}")
+
+                # 回退镜像命中 1 次并显式打印 FALLBACK_MIRROR
+                self.assertEqual(mirror_hits, 1)
+                self.assertIn("FALLBACK_MIRROR", buf.getvalue())
+                self.assertEqual(res.status, "OK")
+                self.assertTrue(res.used_mirror)
+                self.assertEqual(res.mirror_url, m_url)
+                self.assertEqual(res.valid_rules, 3)
+                self.assertIsNotNone(res.cache_file)
+                self.assertTrue((cache_dir / str(res.cache_file)).is_file())
+
+                # 回退内容仍需正常通过第 2 层基线评估
+                evaluate_against_baseline(
+                    [res],
+                    {
+                        "sources": {
+                            p_url: {
+                                "short_name": "classical/spotify.list",
+                                "format": "classical",
+                                "valid_rules": 3,
+                                "min_rules": 1,
+                                "min_abs_delta": 10,
+                            }
+                        }
+                    },
+                )
+                self.assertEqual(res.status, "OK")
+        finally:
+            p_srv.shutdown()
+            m_srv.shutdown()
+            t1.join(timeout=2)
+            t2.join(timeout=2)
+            p_srv.server_close()
+            m_srv.server_close()
+
+    def test_404_410_403_never_retry_and_never_fallback_to_mirror(self) -> None:
+        from contextlib import redirect_stdout
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import io
+        import threading
+        from check_upstream import fetch_and_parse_one
+
+        for bad_code in (404, 410, 403):
+            with self.subTest(http_status=bad_code):
+                primary_hits = 0
+                mirror_hits = 0
+
+                class _PrimaryPermErr(BaseHTTPRequestHandler):
+                    def do_GET(self) -> None:  # noqa: N802
+                        nonlocal primary_hits
+                        primary_hits += 1
+                        body = b"Not Found / Forbidden"
+                        self.send_response(bad_code)
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def log_message(self, fmt: str, *args: object) -> None:
+                        return
+
+                class _Mirror200(BaseHTTPRequestHandler):
+                    def do_GET(self) -> None:  # noqa: N802
+                        nonlocal mirror_hits
+                        mirror_hits += 1
+                        body = b"DOMAIN-SUFFIX,stale-cached.example.com\n"
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def log_message(self, fmt: str, *args: object) -> None:
+                        return
+
+                p_srv = HTTPServer(("127.0.0.1", 0), _PrimaryPermErr)
+                m_srv = HTTPServer(("127.0.0.1", 0), _Mirror200)
+                p_url = f"http://127.0.0.1:{p_srv.server_address[1]}/classical/renamed.list"
+                m_url = f"http://127.0.0.1:{m_srv.server_address[1]}/classical/renamed.list"
+                t1 = threading.Thread(target=p_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+                t2 = threading.Thread(target=m_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+                t1.start()
+                t2.start()
+
+                sleeps: list[float] = []
+                buf = io.StringIO()
+                try:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        cache_dir = Path(tmp) / "cache"
+                        cache_dir.mkdir()
+                        with redirect_stdout(buf):
+                            res = fetch_and_parse_one(
+                                p_url,
+                                cache_dir,
+                                retries=3,
+                                backoff_base=1.0,
+                                mirror_resolver=lambda u: m_url if u == p_url else None,
+                                sleep_fn=sleeps.append,
+                            )
+
+                        # 404/410/403 必须立即熔断：0 次重试、0 次休眠、0 次访问镜像、无 FALLBACK_MIRROR 日志
+                        self.assertEqual(primary_hits, 1)
+                        self.assertEqual(sleeps, [])
+                        self.assertEqual(mirror_hits, 0)
+                        self.assertNotIn("FALLBACK_MIRROR", buf.getvalue())
+                        self.assertEqual(res.status, "CRITICAL")
+                        self.assertEqual(res.http_status, bad_code)
+                        self.assertFalse(res.used_mirror)
+                        self.assertIsNone(res.cache_file)
+                finally:
+                    p_srv.shutdown()
+                    m_srv.shutdown()
+                    t1.join(timeout=2)
+                    t2.join(timeout=2)
+                    p_srv.server_close()
+                    m_srv.server_close()
+
+    def test_poisoned_mirror_fallback_still_triggers_circuit_breaker(self) -> None:
+        from contextlib import redirect_stdout
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import io
+        import threading
+        from check_upstream import fetch_and_parse_one
+
+        poison_cases = [
+            (
+                "mirror_mid_file_html",
+                "/Clash/non_ip/cdn.txt",
+                ("# " + ("valid-header-pad-" * 35) + "\n").encode("utf-8")
+                + b"DOMAIN-SUFFIX,ok.example.com\n<html>502 Bad Gateway</html>\n",
+            ),
+            (
+                "mirror_ip_missing_no_resolve",
+                "/Clash/ip/telegram.txt",
+                b"IP-CIDR,91.108.4.0/22,no-resolve\nIP-CIDR,91.108.8.0/22\n",
+            ),
+        ]
+
+        for name, path_suffix, bad_payload in poison_cases:
+            with self.subTest(case=name):
+                class _Primary503(BaseHTTPRequestHandler):
+                    def do_GET(self) -> None:  # noqa: N802
+                        self.send_response(503)
+                        self.send_header("Content-Length", "11")
+                        self.end_headers()
+                        self.wfile.write(b"503 backend")
+
+                    def log_message(self, fmt: str, *args: object) -> None:
+                        return
+
+                class _MirrorPoison(BaseHTTPRequestHandler):
+                    def do_GET(self) -> None:  # noqa: N802
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(bad_payload)))
+                        self.end_headers()
+                        self.wfile.write(bad_payload)
+
+                    def log_message(self, fmt: str, *args: object) -> None:
+                        return
+
+                p_srv = HTTPServer(("127.0.0.1", 0), _Primary503)
+                m_srv = HTTPServer(("127.0.0.1", 0), _MirrorPoison)
+                p_url = f"http://127.0.0.1:{p_srv.server_address[1]}{path_suffix}"
+                m_url = f"http://127.0.0.1:{m_srv.server_address[1]}{path_suffix}"
+                t1 = threading.Thread(target=p_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+                t2 = threading.Thread(target=m_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+                t1.start()
+                t2.start()
+
+                buf = io.StringIO()
+                try:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        cache_dir = Path(tmp) / "cache"
+                        cache_dir.mkdir()
+                        with redirect_stdout(buf):
+                            res = fetch_and_parse_one(
+                                p_url,
+                                cache_dir,
+                                retries=2,
+                                backoff_base=0.01,
+                                mirror_resolver=lambda u: m_url if u == p_url else None,
+                                sleep_fn=lambda _: None,
+                            )
+
+                        self.assertIn("FALLBACK_MIRROR", buf.getvalue())
+                        self.assertEqual(res.status, "CRITICAL")
+                        self.assertTrue(res.used_mirror)
+                        self.assertIsNone(res.cache_file)
+                        self.assertEqual(list(cache_dir.iterdir()), [])
+                finally:
+                    p_srv.shutdown()
+                    m_srv.shutdown()
+                    t1.join(timeout=2)
+                    t2.join(timeout=2)
+                    p_srv.server_close()
+                    m_srv.server_close()
+
+    def test_per_host_concurrency_limiter_caps_in_flight_requests(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        from check_upstream import HostConcurrencyLimiter, fetch_and_parse_one
+
+        lock = threading.Lock()
+        in_flight = 0
+        max_in_flight = 0
+
+        class _SlowHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                nonlocal in_flight, max_in_flight
+                with lock:
+                    in_flight += 1
+                    if in_flight > max_in_flight:
+                        max_in_flight = in_flight
+                try:
+                    time.sleep(0.08)
+                    body = b"DOMAIN-SUFFIX,ok.example.com\n"
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                finally:
+                    with lock:
+                        in_flight -= 1
+
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _SlowHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        t.start()
+
+        limiter = HostConcurrencyLimiter({"127.0.0.1": 2})
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                cache_dir = Path(tmp) / "cache"
+                cache_dir.mkdir()
+                urls = [f"http://127.0.0.1:{port}/classical/src{i}.list" for i in range(6)]
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    results = list(
+                        pool.map(
+                            lambda u: fetch_and_parse_one(
+                                u,
+                                cache_dir,
+                                retries=0,
+                                host_limiter=limiter,
+                            ),
+                            urls,
+                        )
+                    )
+                self.assertTrue(all(r.status == "OK" for r in results))
+                self.assertLessEqual(
+                    max_in_flight,
+                    2,
+                    f"按域名并发限流未生效: max_in_flight={max_in_flight} > 2",
+                )
+        finally:
+            srv.shutdown()
+            t.join(timeout=2)
+            srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

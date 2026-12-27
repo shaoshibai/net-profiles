@@ -95,6 +95,7 @@ def _load_upstreams_online(
                 "format": r.fmt,
                 "valid_rules": r.valid_rules,
                 "status": r.status,
+                "used_mirror": r.used_mirror,
             }
             for r in results
         },
@@ -293,10 +294,11 @@ def bundle_upstreams(
 
     for r in results:
         delta_s = f" ({r.delta_ratio:+.1%})" if r.delta_ratio is not None else ""
+        mirror_s = " [FALLBACK_MIRROR]" if r.used_mirror else ""
         note = f" - {r.reason}" if r.reason else ""
         print(
             f"[{r.status:8s}] {r.short_name:34s} http={r.http_status} "
-            f"fmt={r.fmt:12s} rules={r.valid_rules:6d}{delta_s}{note}"
+            f"fmt={r.fmt:12s} rules={r.valid_rules:6d}{delta_s}{mirror_s}{note}"
         )
 
     # 熔断硬门禁：任一上游非 OK，严禁写入任何目标产物（保留既有健康目录零变动）
@@ -479,7 +481,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--retries",
         type=int,
         default=DEFAULT_RETRIES,
-        help="单源 HTTP 重试次数（默认 2）",
+        help="单源 HTTP 瞬时故障指数退避重试次数（默认 3）",
     )
     return parser.parse_args(argv)
 
