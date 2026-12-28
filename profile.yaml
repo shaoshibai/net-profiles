@@ -6,7 +6,7 @@ repo:
   name: "net-profiles"
   source_ref: "main"
   # 未来将客户端统一切流至 release 分支时，仅需将此处改为 "release" 并重跑 render_readme.py
-  subscribe_ref: "main"
+  subscribe_ref: "release"
   raw_base: "https://raw.githubusercontent.com/{owner}/{name}/{ref}"
 
 # 上游外部规则集分发策略（彻底消除 Egern 等客户端并发拉取 raw.githubusercontent.com 触发 429/503）
