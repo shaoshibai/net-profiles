@@ -14,6 +14,7 @@ on:
       - "subconverter/tower-main.ini"
       - "subconverter/tower-main.ini.tmpl"
       - "tests/**"
+      - "AGENTS.md"
       - ".github/workflows/build-modules.yml"
   pull_request:
     branches:
@@ -27,14 +28,15 @@ on:
       - "subconverter/tower-main.ini"
       - "subconverter/tower-main.ini.tmpl"
       - "tests/**"
+      - "AGENTS.md"
       - ".github/workflows/build-modules.yml"
   schedule:
-    # 每日 02:00 UTC（北京时间 10:00）拉取上游 20 源并按需原子保鲜 release 分支规则桶（仅 main 分支运行，受同一并发锁保护）
+    # 每日 02:00 UTC（北京时间 10:00）拉取上游 20 源并按需原子保鲜 release 分支规则桶（仅 main 分支运行，受同一并发锁保护，不创建 Git Tag）
     - cron: "0 2 * * *"
   workflow_dispatch:
     inputs:
       refresh_release:
-        description: "触发一次上游 20 源熔断拉取并按需原子刷新 release 分支（仅 main 分支生效）"
+        description: "触发一次上游 20 源熔断拉取并按需原子刷新 release 分支（仅 main 分支生效，不打 Tag）"
         required: false
         default: false
         type: boolean
@@ -47,9 +49,11 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # 定时/手动上游保鲜直接进入 refresh-release-upstreams，避免在无代码变更时重复执行 gate-and-build 与二次下载 Mihomo
   gate-and-build:
     name: Static Gate, Routing Regression, MRS Build & Kernel Smoke
     runs-on: ubuntu-latest
+    if: github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && inputs.refresh_release == true)
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -68,7 +72,7 @@ jobs:
       - name: P0 Declarative 5-tier routing regression tests (offline stub)
         run: python3 scripts/test_routing.py --cases tests/routing_cases.yaml --mode stub
 
-      - name: Offline stub upstream bundle equivalence gate (20 -> 16 buckets)
+      - name: Offline stub upstream bundle equivalence & dynamic bucket plan gate
         run: |
           set -euo pipefail
           rm -rf /tmp/stub-rulesets
@@ -76,6 +80,25 @@ jobs:
             --tmpl subconverter/tower-main.ini.tmpl \
             --offline-stub tests/upstream_stubs.yaml \
             --out-dir /tmp/stub-rulesets
+          python3 -c '
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from upstream_plan import plan_upstream_buckets
+
+          expected_buckets = plan_upstream_buckets(
+              Path("subconverter/tower-main.ini.tmpl").read_text(encoding="utf-8")
+          )
+          expected_files = sorted(b.filename for b in expected_buckets)
+          actual_files = sorted(p.name for p in Path("/tmp/stub-rulesets").glob("*.list"))
+          assert len(expected_buckets) > 0, "expected at least 1 planned upstream bucket"
+          assert actual_files == expected_files, (
+              f"stub bundled rulesets mismatch: expected {expected_files}, got {actual_files}"
+          )
+          assert all((Path("/tmp/stub-rulesets") / f).stat().st_size > 0 for f in actual_files)
+          src_count = sum(len(b.source_urls) for b in expected_buckets)
+          print(f"Dynamic upstream bucket plan verified: {len(actual_files)} buckets ({src_count} sources)")
+          '
           python3 scripts/test_routing.py \
             --cases tests/routing_cases.yaml \
             --mode bundle \
@@ -85,13 +108,11 @@ jobs:
       - name: Audit destructive & edge regression unit tests
         run: python3 -m unittest -v tests/test_audit_regressions.py
 
-      # pull_request 与非 main 分支严格阻断过期产物；直接 push 到 main 时交由下游 sync-main-compat 自动回写，解开网页端只改 profile.yaml 的死锁
+      # 全事件严格执行只读同步门禁（已切单轨 release 且 protect-main 禁直推，不再向 main 回写提交）
       - name: P2 Workspace artifact sync gate (tower-main.ini & 11 modules)
-        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         run: python3 scripts/build_modules.py --check-sync
 
       - name: P2 Deterministic README sync gate
-        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         run: python3 scripts/render_readme.py --profile profile.yaml --check
 
       - name: P2 Fork de-personalization smoke gate
@@ -253,9 +274,9 @@ jobs:
             console.log("JS override valid: dist/modules/mihomo/desktop-override.js (" + out1.rules.length + " rules)");
           '
 
-      # 非 main 分支与 PR 直接在此上传预览产物；push 到 main / 定时刷新 release 时改由下游发布 job 基于最终产物统一上传，避免 Artifact 覆盖或 commit 漂移
+      # 非 main 分支与 PR 直接在此上传预览产物；push 到 main 时改由下游 publish-release 基于最终产物统一上传
       - name: Upload dist/ preview artifact (7-day retention)
-        if: (github.event_name != 'push' || github.ref != 'refs/heads/main') && github.event_name != 'schedule' && !(github.event_name == 'workflow_dispatch' && inputs.refresh_release == true)
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v6
         with:
           name: net-profiles-dist
@@ -263,65 +284,19 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # 双轨过渡兼容与自动同步：当推入 main 分支时自动重建 modules/、tower-main.ini 与 README.md，再串行放行 publish-release
-  sync-main-compat:
-    name: Sync Legacy Main Artifacts & README (Dual-Track Transition)
+  # 严格串行发布锁：仅 main 分支 push 且在 gate-and-build 完成后，显式检出 ${{ github.sha }}，经 20 源熔断聚合与 288 组等效校验后原子发布 release 分支与日期 Tag
+  publish-release:
+    name: Publish Clean dist/ (with Bundled Upstreams) to release Branch & Tag
     runs-on: ubuntu-latest
     needs: gate-and-build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
-    outputs:
-      synced_sha: ${{ steps.sync.outputs.synced_sha }}
     steps:
-      - name: Checkout main branch
+      - name: Checkout validated main commit
         uses: actions/checkout@v6
         with:
-          ref: main
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: pip install pyyaml
-
-      - name: Regenerate workspace modules, tower-main.ini and README.md
-        run: |
-          python3 scripts/build_modules.py
-          python3 scripts/render_readme.py --profile profile.yaml --write
-
-      - name: Commit and push main compatibility sync
-        id: sync
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add modules/ subconverter/tower-main.ini README.md
-          if git diff --cached --quiet; then
-            echo "No compatibility changes to commit on main."
-          else
-            git commit -m "chore(sync): auto-update 11 modules, tower-main.ini and README [skip ci]"
-            git push origin HEAD:refs/heads/main
-          fi
-          echo "synced_sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
-
-  # 严格串行发布锁：仅 main 分支 push 且在 gate-and-build + sync-main-compat 均完成后，显式检出回写后的最新 synced_sha，经 20 源熔断聚合与 288 组等效校验后原子发布 release 分支与日期 Tag
-  publish-release:
-    name: Publish Clean dist/ (with Bundled Upstreams) to release Branch & Tag
-    runs-on: ubuntu-latest
-    needs:
-      - gate-and-build
-      - sync-main-compat
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout synced main commit (post-compat-sync HEAD)
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.sync-main-compat.outputs.synced_sha }}
+          ref: ${{ github.sha }}
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -342,9 +317,9 @@ jobs:
           gunzip -f /tmp/mihomo.gz
           chmod +x /tmp/mihomo
 
-      - name: Build release dist/, bundle verified 20->16 upstreams & verify equivalence
+      - name: Build release dist/, bundle verified upstreams & verify equivalence
         env:
-          EXPECTED_SHA: ${{ needs.sync-main-compat.outputs.synced_sha }}
+          EXPECTED_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           ACTUAL_SHA="$(git rev-parse HEAD)"
@@ -370,7 +345,7 @@ jobs:
             --dist-dir /tmp/release-dist \
             --markdown-summary /tmp/bundle-report.md
 
-          # 双路 288 组路由等效性校验：真实 20 源在线快照 + 真实 16 桶预聚合产物必须 100% PASS
+          # 双路 288 组路由等效性校验：真实上游在线快照 + 真实预聚合产物必须 100% PASS
           python3 scripts/test_routing.py \
             --profile profile.yaml \
             --cases tests/routing_cases.yaml \
@@ -386,8 +361,16 @@ jobs:
           rm -rf /tmp/release-dist/.mrs-src /tmp/release-dist/.bundle-meta.json
 
           python3 -c '
-          import json, os
+          import json, os, sys
           from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from upstream_plan import plan_upstream_buckets
+
+          expected_buckets = plan_upstream_buckets(
+              Path("subconverter/tower-main.ini.tmpl").read_text(encoding="utf-8")
+          )
+          expected_paths = {b.rel_path("rulesets") for b in expected_buckets}
+
           doc = json.loads(Path("/tmp/release-dist/manifest.json").read_text(encoding="utf-8"))
           actual_sha = doc["source_commit"]
           expected_sha = os.environ["EXPECTED_SHA"]
@@ -397,10 +380,14 @@ jobs:
           arts = doc["artifacts"]
           paths = {a["path"] for a in arts}
           bundled = [a for a in arts if a.get("category") == "bundled_ruleset"]
-          assert len(bundled) == 16, f"expected 16 bundled rulesets, got {len(bundled)}"
+          bundled_paths = {a["path"] for a in bundled}
+          assert len(bundled) == len(expected_buckets) and bundled_paths == expected_paths, (
+              f"bundled ruleset mismatch: expected {len(expected_buckets)} ({sorted(expected_paths)}), "
+              f"got {len(bundled)} ({sorted(bundled_paths)})"
+          )
           assert all(a.get("rule_count", 0) > 0 and a.get("bytes", 0) > 0 for a in bundled)
           assert not any(p.startswith(".") or "/." in p for p in paths)
-          print(f"Release manifest verified: {len(arts)} artifacts (16 bundled rulesets + 4 mrs)")
+          print(f"Release manifest verified: {len(arts)} artifacts ({len(bundled)} bundled rulesets + 4 mrs)")
           '
 
       - name: Append upstream bundle summary to Step Summary
@@ -421,7 +408,7 @@ jobs:
       - name: Force-push orphan release commit and create date tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SOURCE_SHA: ${{ needs.sync-main-compat.outputs.synced_sha }}
+          SOURCE_SHA: ${{ github.sha }}
           REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -462,11 +449,11 @@ jobs:
           git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push origin "refs/tags/${TAG}"
           echo "Published release branch & tag: ${TAG} (source=${SHORT_SHA})" >> "${GITHUB_STEP_SUMMARY}"
 
-  # 定时/手动上游规则桶保鲜：仅 main 分支运行；全量 20 源熔断校验 + 288 组等效校验通过且 rulesets/*.list 哈希变化时才原子刷新 release，异常立即熔断保留健康旧版
+  # 定时/手动上游巡检与规则桶保鲜：仅 main 分支运行（独立于 gate-and-build，避免无代码变更时二次下载 Mihomo）；
+  # 全量上游三层熔断 + 288 组在线/聚合等效校验通过后自动关闭已恢复的告警 Issue，仅在 rulesets/*.list 哈希变化时原子刷新 release 分支（严禁创建 Git Tag）
   refresh-release-upstreams:
-    name: Scheduled / Manual Refresh of release Bundled Upstreams
+    name: Scheduled / Manual Upstream Drift Watch & Refresh release Branch
     runs-on: ubuntu-latest
-    needs: gate-and-build
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh_release == true))
     permissions:
       contents: write
@@ -496,7 +483,7 @@ jobs:
           gunzip -f /tmp/mihomo.gz
           chmod +x /tmp/mihomo
 
-      - name: Build dist/, bundle 20->16 upstreams & verify 288-case equivalence
+      - name: Build dist/, bundle upstreams & verify 288-case equivalence
         id: refresh
         run: |
           set +e
@@ -533,9 +520,40 @@ jobs:
             --dist-dir /tmp/release-dist \
             --markdown-summary /tmp/refresh-report.md
           BUNDLE_EC=$?
-          echo "bundle_ec=${BUNDLE_EC}" >> "${GITHUB_OUTPUT}"
 
           if [ "${BUNDLE_EC}" -ne 0 ]; then
+            echo "bundle_ec=${BUNDLE_EC}" >> "${GITHUB_OUTPUT}"
+            echo "routing_ec=1" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          rm -rf /tmp/release-dist/.mrs-src /tmp/release-dist/.bundle-meta.json
+
+          python3 -c '
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from upstream_plan import plan_upstream_buckets
+
+          expected_buckets = plan_upstream_buckets(
+              Path("subconverter/tower-main.ini.tmpl").read_text(encoding="utf-8")
+          )
+          expected_paths = {b.rel_path("rulesets") for b in expected_buckets}
+          doc = json.loads(Path("/tmp/release-dist/manifest.json").read_text(encoding="utf-8"))
+          arts = doc["artifacts"]
+          paths = {a["path"] for a in arts}
+          bundled = [a for a in arts if a.get("category") == "bundled_ruleset"]
+          bundled_paths = {a["path"] for a in bundled}
+          assert len(bundled) == len(expected_buckets) and bundled_paths == expected_paths, (
+              f"bundled ruleset mismatch: expected {len(expected_buckets)}, got {len(bundled)}"
+          )
+          assert all(a.get("rule_count", 0) > 0 and a.get("bytes", 0) > 0 for a in bundled)
+          assert not any(p.startswith(".") or "/." in p for p in paths)
+          print(f"Refresh manifest verified: {len(arts)} artifacts ({len(bundled)} bundled rulesets)")
+          '
+          MANIFEST_EC=$?
+          echo "bundle_ec=${MANIFEST_EC}" >> "${GITHUB_OUTPUT}"
+          if [ "${MANIFEST_EC}" -ne 0 ]; then
             echo "routing_ec=1" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
@@ -571,8 +589,7 @@ jobs:
             cat /tmp/refresh-report.md >> "${GITHUB_STEP_SUMMARY}"
           fi
 
-      - name: Abort & alert on circuit breaker or routing failure (keep existing release intact)
-        if: steps.refresh.outputs.bundle_ec != '0' || steps.refresh.outputs.routing_ec != '0'
+      - name: Alert on circuit breaker failure or auto-close recovered upstream-drift Issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BUNDLE_EC: ${{ steps.refresh.outputs.bundle_ec }}
@@ -583,34 +600,72 @@ jobs:
         run: |
           set -euo pipefail
           LABEL="upstream-drift"
-          if OPEN_ISSUE=$(gh issue list --label "${LABEL}" --state open --limit 1 --json number --jq '.[0].number // empty' 2>/dev/null); then
-            gh label create "${LABEL}" --color "D93F0B" --description "Upstream ruleset drift or online routing regression alert" 2>/dev/null || true
-            {
-              echo "🚨 **定时保鲜熔断告警：已中止更新 \`release\` 分支，现有健康产物保持不变**"
-              echo ""
-              echo "- Workflow Run: ${RUN_URL}"
-              echo "- Bundle Exit: \`${BUNDLE_EC}\` | Routing Equivalence Exit: \`${ROUTING_EC}\`"
-              echo ""
-              [ -f /tmp/refresh-report.md ] && cat /tmp/refresh-report.md
-            } > /tmp/refresh_issue_body.md
-            if [ -n "${OPEN_ISSUE}" ]; then
-              gh issue comment "${OPEN_ISSUE}" --body-file /tmp/refresh_issue_body.md || true
-            else
-              gh issue create --label "${LABEL}" --title "[Upstream Drift] release 规则桶保鲜熔断（已保留旧版）" --body-file /tmp/refresh_issue_body.md || true
-            fi
+          ISSUES_AVAILABLE="true"
+          OPEN_ISSUE=""
+
+          if ! OPEN_ISSUE=$(gh issue list \
+            --label "${LABEL}" \
+            --state open \
+            --limit 1 \
+            --json number \
+            --jq '.[0].number // empty' 2>/dev/null); then
+            ISSUES_AVAILABLE="false"
+            OPEN_ISSUE=""
+            echo "WARN: GitHub Issues disabled or unavailable on this repository; falling back to Step Summary / Telegram alert."
           else
-            echo "WARN: GitHub Issues unavailable; falling back to Step Summary / Telegram alert."
+            gh label create "${LABEL}" \
+              --color "D93F0B" \
+              --description "Upstream ruleset drift or online routing regression alert" \
+              2>/dev/null || true
           fi
 
-          if [ -n "${TG_BOT_TOKEN}" ] && [ -n "${TG_CHAT_ID}" ]; then
-            TG_MSG=$(printf '🚨 [net-profiles] release 规则桶定时保鲜熔断（已保留旧版）\nbundle_ec=%s, routing_ec=%s\n%s' "${BUNDLE_EC}" "${ROUTING_EC}" "${RUN_URL}")
-            curl -fsS -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
-              --data-urlencode "chat_id=${TG_CHAT_ID}" \
-              --data-urlencode "text=${TG_MSG}" >/dev/null || true
-          fi
-          exit 1
+          if [ "${BUNDLE_EC}" != "0" ] || [ "${ROUTING_EC}" != "0" ]; then
+            if [ "${ISSUES_AVAILABLE}" = "true" ]; then
+              {
+                echo "🚨 **定时保鲜熔断告警：已中止更新 \`release\` 分支，现有健康产物保持不变**"
+                echo ""
+                echo "- Workflow Run: ${RUN_URL}"
+                echo "- Bundle Exit: \`${BUNDLE_EC}\` | Routing Equivalence Exit: \`${ROUTING_EC}\`"
+                echo ""
+                [ -f /tmp/refresh-report.md ] && cat /tmp/refresh-report.md
+                if [ "${ROUTING_EC}" != "0" ] && [ -f /tmp/refresh-routing.log ]; then
+                  echo ""
+                  echo '```text'
+                  tail -n 30 /tmp/refresh-routing.log
+                  echo '```'
+                fi
+              } > /tmp/refresh_issue_body.md
+              if [ -n "${OPEN_ISSUE}" ]; then
+                gh issue comment "${OPEN_ISSUE}" --body-file /tmp/refresh_issue_body.md \
+                  && echo "Updated existing alert issue #${OPEN_ISSUE}" \
+                  || echo "WARN: Failed to comment on issue #${OPEN_ISSUE}; continuing to Telegram notify."
+              else
+                gh issue create \
+                  --label "${LABEL}" \
+                  --title "[Upstream Drift] release 规则桶保鲜熔断（已保留旧版）" \
+                  --body-file /tmp/refresh_issue_body.md \
+                  && echo "Created new alert issue with label ${LABEL}" \
+                  || echo "WARN: Failed to create alert issue; continuing to Telegram notify."
+              fi
+            fi
 
-      - name: Compare rulesets/*.list hashes against current release and push only if changed
+            if [ -n "${TG_BOT_TOKEN}" ] && [ -n "${TG_CHAT_ID}" ]; then
+              TG_MSG=$(printf '🚨 [net-profiles] release 规则桶定时保鲜熔断（已保留旧版）\nbundle_ec=%s, routing_ec=%s\n%s' "${BUNDLE_EC}" "${ROUTING_EC}" "${RUN_URL}")
+              curl -fsS -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
+                --data-urlencode "chat_id=${TG_CHAT_ID}" \
+                --data-urlencode "text=${TG_MSG}" >/dev/null || true
+            fi
+            exit 1
+          else
+            if [ "${ISSUES_AVAILABLE}" = "true" ] && [ -n "${OPEN_ISSUE}" ]; then
+              printf '✅ 上游 20 源熔断巡检与 288 组在线分流等效回归均已恢复正常，自动关闭本告警。\n\nRun: %s\n' "${RUN_URL}" > /tmp/recovery_body.md
+              gh issue comment "${OPEN_ISSUE}" --body-file /tmp/recovery_body.md || true
+              gh issue close "${OPEN_ISSUE}" --reason completed || true
+              echo "Closed recovered alert issue #${OPEN_ISSUE}"
+            fi
+          fi
+
+      - name: Compare rulesets/*.list hashes against current release and push branch only if changed
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO_SLUG: ${{ github.repository }}
@@ -660,18 +715,4 @@ jobs:
           git add -A
           git commit -m "release: refresh bundled upstreams from main@${SHORT_SHA}"
           git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push --force origin release:refs/heads/release
-
-          BASE_TAG="v$(date -u +%Y.%m.%d)"
-          EXISTING=$(git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" ls-remote --tags origin "refs/tags/${BASE_TAG}*" | awk '{print $2}' | sed 's|refs/tags/||')
-          TAG="${BASE_TAG}"
-          if echo "${EXISTING}" | grep -Fxq "${BASE_TAG}"; then
-            REV=2
-            while echo "${EXISTING}" | grep -Fxq "${BASE_TAG}-r${REV}"; do
-              REV=$((REV + 1))
-            done
-            TAG="${BASE_TAG}-r${REV}"
-          fi
-
-          git tag -a "${TAG}" -m "Scheduled upstream refresh ${TAG} built from main@${SHORT_SHA}"
-          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" push origin "refs/tags/${TAG}"
-          echo "Refreshed release branch & tag: ${TAG} (source=${SHORT_SHA})" >> "${GITHUB_STEP_SUMMARY}"
+          echo "Refreshed release branch only (no tag created; source=${SHORT_SHA})" >> "${GITHUB_STEP_SUMMARY}"
