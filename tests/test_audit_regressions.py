@@ -701,23 +701,46 @@ class Batch3And4ProfileInjectionAndCIPipelineTests(unittest.TestCase):
             self.assertTrue(len(real_leaks) > 0, "真实仓库 slug 泄漏未被检出")
 
     def test_github_workflows_ci_deadlock_token_pinning_and_issue_fallback(self) -> None:
-        build_wf_text = (ROOT / ".github/workflows/build-modules.yml").read_text(
-            encoding="utf-8"
+        build_wf_path = ROOT / ".github/workflows/build-modules.yml"
+        watch_wf_path = ROOT / ".github/workflows/upstream-watch.yml"
+        self.assertTrue(build_wf_path.is_file())
+        self.assertFalse(
+            watch_wf_path.exists(),
+            "冗余工作流 .github/workflows/upstream-watch.yml 应已合并清理",
         )
-        watch_wf_text = (ROOT / ".github/workflows/upstream-watch.yml").read_text(
-            encoding="utf-8"
-        )
+
+        build_wf_text = build_wf_path.read_text(encoding="utf-8")
         build_wf = yaml.safe_load(build_wf_text)
-        watch_wf = yaml.safe_load(watch_wf_text)
         self.assertIsInstance(build_wf, dict)
-        self.assertIsInstance(watch_wf, dict)
 
         jobs = build_wf["jobs"]
-        # 1. publish-release 必须严格串行依赖 gate-and-build 与 sync-main-compat，且显式检出回写后的 synced_sha
+        # 1. 已切单轨 release 且 protect-main 禁直推：移除 sync-main-compat，严禁任何直推 refs/heads/main 的 git push
+        self.assertNotIn("sync-main-compat", jobs)
+        self.assertNotIn("refs/heads/main", "\n".join(
+            s.get("run", "")
+            for job in jobs.values()
+            for s in job.get("steps", [])
+            if "git push" in str(s.get("run", "")) or "push " in str(s.get("run", ""))
+        ))
+
+        # 2. gate-and-build 全事件严格执行 --check-sync 与 render_readme.py --check，且 schedule/refresh_release 跳过防二次下载 Mihomo
+        gate_job = jobs["gate-and-build"]
+        self.assertIn("github.event_name != 'schedule'", str(gate_job.get("if", "")))
+        sync_steps = [
+            s
+            for s in gate_job["steps"]
+            if "--check-sync" in str(s.get("run", ""))
+            or "render_readme.py" in str(s.get("run", ""))
+        ]
+        self.assertEqual(len(sync_steps), 2)
+        for st in sync_steps:
+            self.assertNotIn("if", st, "只读同步门禁应对所有 gate-and-build 事件生效")
+
+        # 3. publish-release 严格串行依赖 gate-and-build，显式检出 ${{ github.sha }}
         pub_needs = jobs["publish-release"]["needs"]
         if isinstance(pub_needs, str):
             pub_needs = [pub_needs]
-        self.assertEqual(set(pub_needs), {"gate-and-build", "sync-main-compat"})
+        self.assertEqual(set(pub_needs), {"gate-and-build"})
 
         pub_checkout_steps = [
             s
@@ -731,20 +754,10 @@ class Batch3And4ProfileInjectionAndCIPipelineTests(unittest.TestCase):
         )
         self.assertEqual(
             pub_checkout_steps[0].get("with", {}).get("ref"),
-            "${{ needs.sync-main-compat.outputs.synced_sha }}",
+            "${{ github.sha }}",
         )
 
-        # 2. sync-main-compat 必须显式检出 main 并同时同步 build_modules.py 与 render_readme.py --write
-        sync_checkout = jobs["sync-main-compat"]["steps"][0]
-        self.assertEqual(sync_checkout.get("with", {}).get("ref"), "main")
-        sync_scripts = "\n".join(
-            s.get("run", "") for s in jobs["sync-main-compat"]["steps"]
-        )
-        self.assertIn("scripts/build_modules.py", sync_scripts)
-        self.assertIn("scripts/render_readme.py", sync_scripts)
-        self.assertIn("--write", sync_scripts)
-
-        # 3. 禁止将 GH_TOKEN 明文拼入 git remote URL，且锁定 Mihomo Linux amd64 版本 + 官方 SHA-256 校验
+        # 4. 禁止将 GH_TOKEN 明文拼入 git remote URL，且锁定 Mihomo Linux amd64 版本 + 官方 SHA-256 校验
         self.assertNotIn("x-access-token:${GH_TOKEN}@", build_wf_text)
         self.assertIn("extraheader", build_wf_text)
         self.assertNotIn("releases/latest", build_wf_text)
@@ -758,11 +771,15 @@ class Batch3And4ProfileInjectionAndCIPipelineTests(unittest.TestCase):
         )
         self.assertIn("sha256sum -c", build_wf_text)
 
-        # 4. upstream-watch.yml 兼容禁用 Issues 并使用 printf + --body-file 修复字面量 \n\n
-        self.assertNotIn("--body ", watch_wf_text)
-        self.assertIn("--body-file recovery_body.md", watch_wf_text)
-        self.assertIn("printf ", watch_wf_text)
-        self.assertIn("ISSUES_AVAILABLE", watch_wf_text)
+        # 5. refresh-release-upstreams 兼容禁用 Issues、使用 printf + --body-file，且恢复正常后自动关闭 upstream-drift Issue
+        ref_runs = "\n".join(
+            s.get("run", "") for s in jobs["refresh-release-upstreams"]["steps"]
+        )
+        self.assertNotIn("--body ", ref_runs)
+        self.assertIn("--body-file /tmp/recovery_body.md", ref_runs)
+        self.assertIn("gh issue close", ref_runs)
+        self.assertIn("printf ", ref_runs)
+        self.assertIn("ISSUES_AVAILABLE", ref_runs)
 
     def test_end_to_end_check_upstream_cli_exit_code_and_disk_artifacts(self) -> None:
         import hashlib
@@ -1418,11 +1435,15 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
         build_wf_text = (ROOT / ".github/workflows/build-modules.yml").read_text(
             encoding="utf-8"
         )
-        watch_wf_text = (ROOT / ".github/workflows/upstream-watch.yml").read_text(
-            encoding="utf-8"
+        self.assertFalse(
+            (ROOT / ".github/workflows/upstream-watch.yml").exists(),
+            "upstream-watch.yml 应已合并至 build-modules.yml 并清理",
+        )
+        self.assertTrue(
+            (ROOT / "AGENTS.md").is_file(),
+            "仓库根目录必须存在 AGENTS.md 工程护栏文档",
         )
         build_wf = yaml.safe_load(build_wf_text)
-        watch_wf = yaml.safe_load(watch_wf_text)
 
         # PyYAML 1.1 将顶层 `on:` 解析为布尔键 True
         on_block = build_wf.get("on", build_wf.get(True, {}))
@@ -1438,28 +1459,36 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
             "${{ github.ref != 'refs/heads/main' }}",
         )
 
-        # publish-release 接入 bundle_upstreams + --mode bundle 等效门禁
+        # 严禁硬编码桶数 == 16，改由 upstream_plan.plan_upstream_buckets 动态校验并前移至 PR 门禁
+        self.assertNotIn("== 16", build_wf_text)
+        gate_runs = "\n".join(
+            s.get("run", "") for s in build_wf["jobs"]["gate-and-build"]["steps"]
+        )
+        self.assertIn("plan_upstream_buckets", gate_runs)
+
+        # publish-release 接入 bundle_upstreams + --mode bundle + 动态桶校验，仅 main 发布创建日期 Tag
         pub_runs = "\n".join(
             s.get("run", "") for s in build_wf["jobs"]["publish-release"]["steps"]
         )
         self.assertIn("scripts/bundle_upstreams.py", pub_runs)
         self.assertIn("--mode bundle", pub_runs)
-        self.assertIn("len(bundled) == 16", pub_runs)
+        self.assertIn("plan_upstream_buckets", pub_runs)
+        self.assertIn("git tag -a", pub_runs)
 
-        # refresh-release-upstreams 必须严格锁死 main 分支，支持增量哈希跳过，绝不改动 main
+        # refresh-release-upstreams 独立于 gate-and-build（免重复下载 Mihomo）、严禁打 Tag、支持增量跳过与恢复自动关 Issue、绝不直推 main
         ref_job = build_wf["jobs"]["refresh-release-upstreams"]
+        self.assertNotIn("needs", ref_job)
         self.assertIn("github.ref == 'refs/heads/main'", ref_job["if"])
         ref_runs = "\n".join(s.get("run", "") for s in ref_job["steps"])
         self.assertIn("scripts/bundle_upstreams.py", ref_runs)
+        self.assertIn("--mode online", ref_runs)
         self.assertIn("--mode bundle", ref_runs)
+        self.assertIn("plan_upstream_buckets", ref_runs)
         self.assertIn("skipping release branch push", ref_runs)
-        self.assertNotIn("push origin HEAD:refs/heads/main", ref_runs)
-
-        # upstream-watch.yml 严格只读代码权限并验证模板 + 缓存聚合等效性
-        self.assertEqual(watch_wf["permissions"]["contents"], "read")
-        self.assertIn("--ini subconverter/tower-main.ini.tmpl", watch_wf_text)
-        self.assertIn("--from-cache .cache/upstream", watch_wf_text)
-        self.assertIn("--mode bundle", watch_wf_text)
+        self.assertIn("gh issue close", ref_runs)
+        self.assertNotIn("git tag", ref_runs)
+        self.assertNotIn("refs/tags/", ref_runs)
+        self.assertNotIn("refs/heads/main", ref_runs)
 
     def test_ci_workflows_inline_python_snippets_are_valid_ast(self) -> None:
         """校验全部工作流中每一处内联 `python3 -c` 代码块均能通过 Python AST 解析（防止跳过 job 潜伏语法错误）。"""
@@ -1467,12 +1496,13 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
         import re
         import textwrap
 
+        wf_files = sorted((ROOT / ".github/workflows").glob("*.yml"))
+        self.assertEqual([p.name for p in wf_files], ["build-modules.yml"])
+
         checked_blocks = 0
-        for rel_wf in (
-            ".github/workflows/build-modules.yml",
-            ".github/workflows/upstream-watch.yml",
-        ):
-            wf = yaml.safe_load((ROOT / rel_wf).read_text(encoding="utf-8"))
+        for wf_path in wf_files:
+            rel_wf = str(wf_path.relative_to(ROOT))
+            wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
             for job_name, job in wf.get("jobs", {}).items():
                 for step_idx, step in enumerate(job.get("steps", []), 1):
                     run_script = step.get("run", "")
@@ -1509,7 +1539,7 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
 
         self.assertGreaterEqual(
             checked_blocks,
-            7,
+            8,
             f"工作流内联 python3 -c 扫描数量异常偏低: {checked_blocks}",
         )
 
