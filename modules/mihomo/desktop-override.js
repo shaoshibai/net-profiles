@@ -433,7 +433,13 @@ function main(config) {
       "+.ntp.org.cn",
       "pool.ntp.org",
       "stun.qq.com",
-      "stun.weixin.qq.com"
+      "stun.weixin.qq.com",
+      "api.apple-cloudkit.com",
+      "apple-cloudkit.com",
+      "+.apple-cloudkit.com",
+      "ckdatabasews.icloud.com",
+      "icloud-content.com",
+      "+.icloud-content.com"
     ]
   };
 

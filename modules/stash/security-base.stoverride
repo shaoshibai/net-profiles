@@ -91,6 +91,12 @@ dns:
     - "pool.ntp.org"
     - "stun.qq.com"
     - "stun.weixin.qq.com"
+    - "api.apple-cloudkit.com"
+    - "apple-cloudkit.com"
+    - "+.apple-cloudkit.com"
+    - "ckdatabasews.icloud.com"
+    - "icloud-content.com"
+    - "+.icloud-content.com"
 
 rules:
   - "AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((OR,((GEOSITE,cn),(GEOIP,CN,no-resolve),(IP-CIDR,10.0.0.0/8,no-resolve),(IP-CIDR,100.64.0.0/10,no-resolve),(IP-CIDR,127.0.0.0/8,no-resolve),(IP-CIDR,169.254.0.0/16,no-resolve),(IP-CIDR,172.16.0.0/12,no-resolve),(IP-CIDR,192.168.0.0/16,no-resolve),(IP-CIDR6,::1/128,no-resolve),(IP-CIDR6,fc00::/7,no-resolve),(IP-CIDR6,fe80::/10,no-resolve)))))),REJECT"

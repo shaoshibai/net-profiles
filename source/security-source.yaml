@@ -42,11 +42,36 @@ apns_proxy_dns_domains:
   - "*.push.apple.com"
   - "*.push-apple.com.akadns.net"
 
-# 苹果本地 DNS 缩窄白名单（仅限以下域名，严禁写宽泛的 *.apple.com）
+# 明确走代理的 Apple AI 中继与 Private Relay 专用域名（仅用于 Egern 有序 dns.forward 顶部优先走 proxy_doh；严禁纳入 gspe1-ssl.ls.apple.com 或普通直连 Apple 域）
+apple_proxy_dns_domains:
+  - "apple-relay.apple.com"
+  - "apple-relay.cloudflare.com"
+  - "apple-relay.fastly-edge.com"
+  - "mask.icloud.com"
+  - "mask-h2.icloud.com"
+  - "mask-api.icloud.com"
+  - "mask.apple-dns.net"
+  - "mask-t.apple-dns.net"
+  - "oblivious.icloud.com"
+
+# 苹果本地 DNS 缩窄白名单（仅限以下域名用于 Surge/小火箭 [Host]，严禁写宽泛的 *.apple.com）
 apple_local_dns_domains:
   - "*.icloud.com"
   - "updates.cdn-apple.com"
   - "itunes.apple.com"
+
+# Egern 有序 dns.forward 专用苹果直连根域（置于顶部 proxy_doh 例外与 system 域之下，与 🍎 苹果服务默认 DIRECT 对齐，消除快捷指令/Siri/OCSP 跨境裂脑）
+egern_apple_direct_dns_domains:
+  - "*.apple.com"
+
+# iCloud CloudKit 与快捷指令内容同步真实 IP 白名单（同步各端 real_ip / fake-ip-filter；严禁写入泛化 icloud.com / *.icloud.com 或 gspe1-ssl.ls.apple.com）
+icloud_real_ip_domains:
+  - "api.apple-cloudkit.com"
+  - "apple-cloudkit.com"
+  - "*.apple-cloudkit.com"
+  - "ckdatabasews.icloud.com"
+  - "icloud-content.com"
+  - "*.icloud-content.com"
 
 # 局域网与本地网络段（含 CGNAT / Tailscale 100.64.0.0/10 及 IPv6 本地/链路网段）
 lan_cidrs:
