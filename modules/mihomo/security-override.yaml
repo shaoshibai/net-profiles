@@ -346,6 +346,12 @@ dns:
     - "pool.ntp.org"
     - "stun.qq.com"
     - "stun.weixin.qq.com"
+    - "api.apple-cloudkit.com"
+    - "apple-cloudkit.com"
+    - "+.apple-cloudkit.com"
+    - "ckdatabasews.icloud.com"
+    - "icloud-content.com"
+    - "+.icloud-content.com"
 
 # 适用于支持 +rules 前置合并语法的 Mihomo 覆写加载器（如 Sub-Store / Mihomo Party）；Clash Verge Rev 桌面端统一使用 desktop-override.js
 +rules:

@@ -679,6 +679,7 @@ def build_mihomo_dns_dict(cfg: dict) -> dict:
         + cfg["captive_domains"]
         + cfg["system_probe_and_time_domains"]
         + cfg["domestic_stun_domains"]
+        + cfg.get("icloud_real_ip_domains", [])
     )
     system_domains = dedup(
         cfg["captive_domains"] + cfg["carrier_auth_domains"] + cfg["lan_domains"]
@@ -723,7 +724,7 @@ def build_mihomo_dns_dict(cfg: dict) -> dict:
         "direct-nameserver-follow-policy": True,
         "nameserver": list(dns["proxy_doh"]),
         "nameserver-policy": policy,
-        "fake-ip-filter": [to_clash_policy_key(d) for d in real_ip],
+        "fake-ip-filter": dedup([to_clash_policy_key(d) for d in real_ip]),
     }
 
 
@@ -734,7 +735,13 @@ def build_egern(cfg: dict, profile: ProfileConfig) -> str:
     mod_name, mod_desc, mod_author = profile.module_meta("security", "egern")
 
     bypass = dedup(
-        cfg["bank_gov_domains"] + cfg["carrier_auth_domains"] + cfg["captive_domains"]
+        ["127.0.0.1"]
+        + cfg["lan_cidrs"]
+        + ["localhost"]
+        + cfg["lan_domains"]
+        + cfg["bank_gov_domains"]
+        + cfg["carrier_auth_domains"]
+        + cfg["captive_domains"]
     )
     real_ip = dedup(
         cfg["lan_domains"]
@@ -743,10 +750,13 @@ def build_egern(cfg: dict, profile: ProfileConfig) -> str:
         + cfg["captive_domains"]
         + cfg["system_probe_and_time_domains"]
         + cfg["domestic_stun_domains"]
+        + cfg.get("icloud_real_ip_domains", [])
     )
     bootstrap = dedup(dns["bootstrap"] + ["system"])
 
-    apns_proxy_domains = dedup(cfg.get("apns_proxy_dns_domains", []))
+    egern_proxy_domains = dedup(
+        cfg.get("apns_proxy_dns_domains", []) + cfg.get("apple_proxy_dns_domains", [])
+    )
     system_domains = dedup(
         cfg["captive_domains"] + cfg["carrier_auth_domains"] + cfg["lan_domains"]
     )
@@ -755,6 +765,7 @@ def build_egern(cfg: dict, profile: ProfileConfig) -> str:
         + cfg["system_probe_and_time_domains"]
         + cfg.get("apple_local_dns_domains", [])
         + cfg.get("cn_cdn_direct_domains", [])
+        + cfg.get("egern_apple_direct_dns_domains", [])
         + ["*.cn"]
         + [
             d
@@ -784,7 +795,7 @@ def build_egern(cfg: dict, profile: ProfileConfig) -> str:
                 f"        value: {upstream}"
             )
 
-    add_forward(apns_proxy_domains, "proxy_doh")
+    add_forward(egern_proxy_domains, "proxy_doh")
     add_forward(system_domains, "system")
     add_forward(cn_extra_domains, "cn_doh")
     forward_blocks.append(
@@ -1005,17 +1016,20 @@ def build_stash(
     mitm_exclude = opts.get("apns_mitm_exclude", "*.push.apple.com")
     mod_name, mod_desc, _ = profile.module_meta("security", "stash")
 
-    real_ip = [
-        to_clash_policy_key(d)
-        for d in dedup(
-            cfg["lan_domains"]
-            + cfg["bank_gov_domains"]
-            + cfg["carrier_auth_domains"]
-            + cfg["captive_domains"]
-            + cfg["system_probe_and_time_domains"]
-            + cfg["domestic_stun_domains"]
-        )
-    ]
+    real_ip = dedup(
+        [
+            to_clash_policy_key(d)
+            for d in dedup(
+                cfg["lan_domains"]
+                + cfg["bank_gov_domains"]
+                + cfg["carrier_auth_domains"]
+                + cfg["captive_domains"]
+                + cfg["system_probe_and_time_domains"]
+                + cfg["domestic_stun_domains"]
+                + cfg.get("icloud_real_ip_domains", [])
+            )
+        ]
+    )
     apns_proxy_domains = dedup(cfg.get("apns_proxy_dns_domains", []))
     system_domains = dedup(
         cfg["captive_domains"] + cfg["carrier_auth_domains"] + cfg["lan_domains"]
@@ -1120,6 +1134,7 @@ def build_surge(cfg: dict, profile: ProfileConfig) -> str:
         + cfg["captive_domains"]
         + cfg["system_probe_and_time_domains"]
         + cfg["domestic_stun_domains"]
+        + cfg.get("icloud_real_ip_domains", [])
     )
     system_hosts = dedup(
         cfg["captive_domains"]
@@ -1229,6 +1244,7 @@ def build_shadowrocket(cfg: dict, profile: ProfileConfig) -> str:
         + cfg["captive_domains"]
         + cfg["system_probe_and_time_domains"]
         + cfg["domestic_stun_domains"]
+        + cfg.get("icloud_real_ip_domains", [])
     )
     system_hosts = dedup(
         cfg["captive_domains"]

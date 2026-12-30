@@ -5,6 +5,19 @@ description: "DoH+DoT 竞速，APNs 强制海外加密解析与 MITM 排除，�
 author: "Custom"
 
 bypass_tunnel_proxy:
+  - "127.0.0.1"
+  - "192.168.0.0/16"
+  - "10.0.0.0/8"
+  - "172.16.0.0/12"
+  - "100.64.0.0/10"
+  - "::1/128"
+  - "fc00::/7"
+  - "fe80::/10"
+  - "localhost"
+  - "*.lan"
+  - "*.local"
+  - "*.internal"
+  - "*.home.arpa"
   - "*.ccb.com"
   - "*.abcchina.com"
   - "*.abcchina.com.cn"
@@ -62,6 +75,12 @@ real_ip_domains:
   - "pool.ntp.org"
   - "stun.qq.com"
   - "stun.weixin.qq.com"
+  - "api.apple-cloudkit.com"
+  - "apple-cloudkit.com"
+  - "*.apple-cloudkit.com"
+  - "ckdatabasews.icloud.com"
+  - "icloud-content.com"
+  - "*.icloud-content.com"
 
 mitm:
   hostnames:
@@ -92,6 +111,33 @@ dns:
         value: proxy_doh
     - domain_suffix:
         match: "push-apple.com.akadns.net"
+        value: proxy_doh
+    - domain:
+        match: "apple-relay.apple.com"
+        value: proxy_doh
+    - domain:
+        match: "apple-relay.cloudflare.com"
+        value: proxy_doh
+    - domain:
+        match: "apple-relay.fastly-edge.com"
+        value: proxy_doh
+    - domain:
+        match: "mask.icloud.com"
+        value: proxy_doh
+    - domain:
+        match: "mask-h2.icloud.com"
+        value: proxy_doh
+    - domain:
+        match: "mask-api.icloud.com"
+        value: proxy_doh
+    - domain:
+        match: "mask.apple-dns.net"
+        value: proxy_doh
+    - domain:
+        match: "mask-t.apple-dns.net"
+        value: proxy_doh
+    - domain:
+        match: "oblivious.icloud.com"
         value: proxy_doh
     - domain:
         match: "captive.apple.com"
@@ -197,6 +243,9 @@ dns:
         value: cn_doh
     - domain_suffix:
         match: "dl.steam.ksyna.com"
+        value: cn_doh
+    - domain_suffix:
+        match: "apple.com"
         value: cn_doh
     - domain_suffix:
         match: "cn"

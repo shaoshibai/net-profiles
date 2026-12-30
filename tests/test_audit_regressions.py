@@ -295,6 +295,130 @@ class Batch2SecurityBaseRoutingTemplateTests(unittest.TestCase):
         self.assertIn("fc00::/7", sec_buckets.ipcidr)
         self.assertIn("fe80::/10", sec_buckets.ipcidr)
 
+    def test_egern_apple_dns_alignment_cloudkit_real_ip_and_lan_bypass(self) -> None:
+        egern_doc = yaml.safe_load(
+            (ROOT / "modules/egern/security-base.yaml").read_text(encoding="utf-8")
+        )
+        fwd = egern_doc["dns"]["forward"]
+
+        def _find_fwd(match_val: str, upstream: str) -> int:
+            for idx, entry in enumerate(fwd):
+                for rtype in ("domain", "domain_suffix", "domain_wildcard"):
+                    if (
+                        rtype in entry
+                        and entry[rtype].get("match") == match_val
+                        and entry[rtype].get("value") == upstream
+                    ):
+                        return idx
+            self.fail(f"dns.forward 未找到 {match_val} -> {upstream}")
+
+        apple_cn_idx = _find_fwd("apple.com", "cn_doh")
+        icloud_cn_idx = _find_fwd("icloud.com", "cn_doh")
+        captive_sys_idx = _find_fwd("captive.apple.com", "system")
+        self.assertLess(captive_sys_idx, apple_cn_idx)
+
+        # 确认 apple.com 使用 domain_suffix 指向 cn_doh
+        self.assertEqual(
+            fwd[apple_cn_idx],
+            {"domain_suffix": {"match": "apple.com", "value": "cn_doh"}},
+        )
+
+        # 明确走代理的 APNs / AI 中继 / Private Relay 专用域必须位于 apple.com 与 icloud.com (cn_doh) 之前
+        required_top_proxy = (
+            "push.apple.com",
+            "push-apple.com.akadns.net",
+            "apple-relay.apple.com",
+            "apple-relay.cloudflare.com",
+            "apple-relay.fastly-edge.com",
+            "mask.icloud.com",
+            "mask-h2.icloud.com",
+            "mask-api.icloud.com",
+            "mask.apple-dns.net",
+            "mask-t.apple-dns.net",
+            "oblivious.icloud.com",
+        )
+        top_limit = min(apple_cn_idx, icloud_cn_idx)
+        for dom in required_top_proxy:
+            idx = _find_fwd(dom, "proxy_doh")
+            self.assertLess(
+                idx,
+                top_limit,
+                f"{dom} -> proxy_doh (idx={idx}) 必须位于 apple.com/icloud.com cn_doh (idx={top_limit}) 之前",
+            )
+
+        # 严禁将 gspe1-ssl.ls.apple.com 或默认直连的普通 Apple 服务放入顶部 proxy_doh
+        top_proxy_matches = {
+            entry[rtype]["match"]
+            for entry in fwd[:top_limit]
+            for rtype in ("domain", "domain_suffix", "domain_wildcard")
+            if rtype in entry and entry[rtype].get("value") == "proxy_doh"
+        }
+        for forbidden_top in (
+            "gspe1-ssl.ls.apple.com",
+            "tv.apple.com",
+            "news.apple.com",
+        ):
+            self.assertNotIn(forbidden_top, top_proxy_matches)
+
+        # CloudKit / iCloud 内容域精准进入 real_ip_domains，严禁包含泛化 icloud.com / *.icloud.com 或 gspe1-ssl.ls.apple.com
+        real_ip = egern_doc["real_ip_domains"]
+        for expected_real in (
+            "api.apple-cloudkit.com",
+            "apple-cloudkit.com",
+            "*.apple-cloudkit.com",
+            "ckdatabasews.icloud.com",
+            "icloud-content.com",
+            "*.icloud-content.com",
+        ):
+            self.assertIn(expected_real, real_ip)
+        for forbidden_real in (
+            "icloud.com",
+            "*.icloud.com",
+            "+.icloud.com",
+            "gspe1-ssl.ls.apple.com",
+        ):
+            self.assertNotIn(forbidden_real, real_ip)
+
+        # 同步校验 Mihomo / Stash fake-ip-filter 同样严禁包含泛化 icloud.com 或 gspe1-ssl.ls.apple.com
+        for rel_path in (
+            "modules/mihomo/security-override.yaml",
+            "modules/stash/security-base.stoverride",
+        ):
+            doc = yaml.safe_load((ROOT / rel_path).read_text(encoding="utf-8"))
+            fip = doc["dns"]["fake-ip-filter"]
+            self.assertIn("api.apple-cloudkit.com", fip)
+            self.assertIn("ckdatabasews.icloud.com", fip)
+            self.assertIn("+.icloud-content.com", fip)
+            for forbidden_real in (
+                "icloud.com",
+                "*.icloud.com",
+                "+.icloud.com",
+                "gspe1-ssl.ls.apple.com",
+            ):
+                self.assertNotIn(forbidden_real, fip)
+
+        # Egern bypass_tunnel_proxy 包含 RFC 私网网段与局域网域名，无重复项且不排除 APNs
+        bypass = egern_doc["bypass_tunnel_proxy"]
+        self.assertEqual(len(bypass), len(set(bypass)))
+        for expected_lan in (
+            "127.0.0.1",
+            "192.168.0.0/16",
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "100.64.0.0/10",
+            "::1/128",
+            "fc00::/7",
+            "fe80::/10",
+            "localhost",
+            "*.lan",
+            "*.local",
+            "*.internal",
+            "*.home.arpa",
+        ):
+            self.assertIn(expected_lan, bypass)
+        self.assertNotIn("17.0.0.0/8", bypass)
+        self.assertNotIn("*.push.apple.com", bypass)
+
     def test_template_machine_tier_anchors_and_zero_fe0f_and_default_group_order(self) -> None:
         import re as _re
         from build_modules import (
