@@ -1,0 +1,42 @@
+# Auto-generated from source/private-relay.yaml. DO NOT EDIT DIRECTLY.
+# 可选模块（仅 enable 双跳启用模式，未挂载时零副作用）：默认指向主配置「🇺🇸 美国节点」策略组；
+# 若独立挂载至第三方机场配置（无该策略组），请在 Egern 模块参数 compat_arguments 中修改 PRIVATE_RELAY_POLICY。
+# 顶部已内置 mask.icloud.com UDP:443 拒连规则以强制快速回退 HTTP/2（mask-h2），绝不阻断 TCP。
+name: "iCloud 私密转送（Private Relay）独立启用模块"
+description: "由 source/private-relay.yaml 自动编译，附加 mask.icloud.com UDP 443 回退拒连并置顶接管 7 个私密转送域名"
+author: "Custom"
+compat_arguments:
+  PRIVATE_RELAY_POLICY: "🇺🇸 美国节点"
+compat_arguments_desc: "默认指向主配置「🇺🇸 美国节点」策略组；独立挂载至第三方机场配置时请改为目标海外节点/策略组名（如 PROXY）"
+
+rules:
+  - and:
+      match:
+        - domain:
+            match: "mask.icloud.com"
+        - protocol:
+            match: "udp"
+        - dest_port:
+            match: "443"
+      policy: "REJECT"
+  - domain:
+      match: "gspe1-ssl.ls.apple.com"
+      policy: "{{{PRIVATE_RELAY_POLICY}}}"
+  - domain:
+      match: "mask.icloud.com"
+      policy: "{{{PRIVATE_RELAY_POLICY}}}"
+  - domain:
+      match: "mask-h2.icloud.com"
+      policy: "{{{PRIVATE_RELAY_POLICY}}}"
+  - domain:
+      match: "mask-api.icloud.com"
+      policy: "{{{PRIVATE_RELAY_POLICY}}}"
+  - domain:
+      match: "mask.apple-dns.net"
+      policy: "{{{PRIVATE_RELAY_POLICY}}}"
+  - domain:
+      match: "mask-t.apple-dns.net"
+      policy: "{{{PRIVATE_RELAY_POLICY}}}"
+  - domain:
+      match: "oblivious.icloud.com"
+      policy: "{{{PRIVATE_RELAY_POLICY}}}"

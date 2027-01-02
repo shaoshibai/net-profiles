@@ -1,0 +1,10 @@
+# Apple Push Notification service (APNs) - Pure Ruleset (No Policy)
+# Single Source of Truth for Surge / Shadowrocket / Egern / Stash / Mihomo / Subconverter
+# 注：17.0.0.0/8 + 5223 纯 IP 补漏因各端端口关键字方言差异（DEST-PORT vs DST-PORT），由各端 apns-guard 模块自动生成；严禁纳入 443 端口
+DOMAIN-SUFFIX,push.apple.com
+DOMAIN-SUFFIX,push-apple.com.akadns.net
+IP-CIDR,17.57.144.0/22,no-resolve
+IP-CIDR,17.188.128.0/18,no-resolve
+IP-CIDR,17.188.20.0/23,no-resolve
+IP-CIDR,17.249.0.0/16,no-resolve
+IP-CIDR,17.252.0.0/16,no-resolve
