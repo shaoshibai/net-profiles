@@ -5,8 +5,10 @@
 !.github/workflows/*.yml
 !profile.yaml
 !source/security-source.yaml
+!source/private-relay.yaml
 !modules/egern/security-base.yaml
 !modules/egern/apns-guard.yaml
+!modules/egern/private-relay-guard.yaml
 !modules/mihomo/security-override.yaml
 !modules/mihomo/apns-guard.yaml
 !tests/upstream_stubs.yaml

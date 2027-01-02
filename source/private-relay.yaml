@@ -1,0 +1,17 @@
+# iCloud 私密转送（Private Relay）独立可选模块单一数据源（仅 enable 双跳启用版）
+# 未挂载本模块时，gspe1-ssl.ls.apple.com 落入主配置 🍎 苹果服务（默认 DIRECT）+ cn_doh，零副作用；
+# 挂载本模块后，地区探测与 6 个中继端点置顶走指定代理策略组（默认指向 profile.yaml 的 policies.region_us）。
+# 严禁对任何 mask* 中继域名写入域名级 REJECT 降级规则。
+
+default_policy_key: "region_us"
+
+region_probe:
+  - "gspe1-ssl.ls.apple.com"
+
+relay_endpoints:
+  - "mask.icloud.com"
+  - "mask-h2.icloud.com"
+  - "mask-api.icloud.com"
+  - "mask.apple-dns.net"
+  - "mask-t.apple-dns.net"
+  - "oblivious.icloud.com"

@@ -9,7 +9,9 @@ on:
       - "profile.yaml"
       - "README.md"
       - "source/security-source.yaml"
+      - "source/private-relay.yaml"
       - "rules/apns.list"
+      - "rulesets/private-relay.list"
       - "scripts/*.py"
       - "subconverter/tower-main.ini"
       - "subconverter/tower-main.ini.tmpl"
@@ -23,7 +25,9 @@ on:
       - "profile.yaml"
       - "README.md"
       - "source/security-source.yaml"
+      - "source/private-relay.yaml"
       - "rules/apns.list"
+      - "rulesets/private-relay.list"
       - "scripts/*.py"
       - "subconverter/tower-main.ini"
       - "subconverter/tower-main.ini.tmpl"
@@ -31,12 +35,12 @@ on:
       - "AGENTS.md"
       - ".github/workflows/build-modules.yml"
   schedule:
-    # 每日 02:00 UTC（北京时间 10:00）拉取上游 20 源并按需原子保鲜 release 分支规则桶（仅 main 分支运行，受同一并发锁保护，不创建 Git Tag）
+    # 每日 02:00 UTC（北京时间 10:00）拉取全部上游源并按需原子保鲜 release 分支规则桶（仅 main 分支运行，受同一并发锁保护，不创建 Git Tag）
     - cron: "0 2 * * *"
   workflow_dispatch:
     inputs:
       refresh_release:
-        description: "触发一次上游 20 源熔断拉取并按需原子刷新 release 分支（仅 main 分支生效，不打 Tag）"
+        description: "触发一次上游全源熔断拉取并按需原子刷新 release 分支（仅 main 分支生效，不打 Tag）"
         required: false
         default: false
         type: boolean
@@ -84,12 +88,11 @@ jobs:
           import sys
           from pathlib import Path
           sys.path.insert(0, "scripts")
-          from upstream_plan import plan_upstream_buckets
+          from upstream_plan import expected_bundled_ruleset_filenames, plan_upstream_buckets
 
-          expected_buckets = plan_upstream_buckets(
-              Path("subconverter/tower-main.ini.tmpl").read_text(encoding="utf-8")
-          )
-          expected_files = sorted(b.filename for b in expected_buckets)
+          tmpl_text = Path("subconverter/tower-main.ini.tmpl").read_text(encoding="utf-8")
+          expected_buckets = plan_upstream_buckets(tmpl_text)
+          expected_files = expected_bundled_ruleset_filenames(tmpl_text)
           actual_files = sorted(p.name for p in Path("/tmp/stub-rulesets").glob("*.list"))
           assert len(expected_buckets) > 0, "expected at least 1 planned upstream bucket"
           assert actual_files == expected_files, (
@@ -97,7 +100,7 @@ jobs:
           )
           assert all((Path("/tmp/stub-rulesets") / f).stat().st_size > 0 for f in actual_files)
           src_count = sum(len(b.source_urls) for b in expected_buckets)
-          print(f"Dynamic upstream bucket plan verified: {len(actual_files)} buckets ({src_count} sources)")
+          print(f"Dynamic upstream bucket plan verified: {len(actual_files)} bundled files ({len(expected_buckets)} buckets, {src_count} sources)")
           '
           python3 scripts/test_routing.py \
             --cases tests/routing_cases.yaml \
@@ -109,7 +112,7 @@ jobs:
         run: python3 -m unittest -v tests/test_audit_regressions.py
 
       # 全事件严格执行只读同步门禁（已切单轨 release 且 protect-main 禁直推，不再向 main 回写提交）
-      - name: P2 Workspace artifact sync gate (tower-main.ini & 11 modules)
+      - name: P2 Workspace artifact sync gate (tower-main.ini, modules & static rulesets)
         run: python3 scripts/build_modules.py --check-sync
 
       - name: P2 Deterministic README sync gate
@@ -221,13 +224,16 @@ jobs:
 
           for f in [
               'profile.yaml',
+              'source/private-relay.yaml',
               'tests/fixtures/fork_profile.yaml',
               'dist/modules/egern/security-base.yaml',
               'dist/modules/egern/apns-guard.yaml',
+              'dist/modules/egern/private-relay-guard.yaml',
               'dist/modules/mihomo/security-override.yaml',
               'dist/modules/mihomo/apns-guard.yaml',
               'dist/modules/stash/security-base.stoverride',
               'dist/modules/stash/apns-guard.stoverride',
+              'dist/modules/stash/private-relay-guard.stoverride',
               'tests/upstream_stubs.yaml',
               'tests/routing_cases.yaml',
               'tests/mihomo_smoke_config.yaml',
@@ -241,6 +247,8 @@ jobs:
           paths = {a['path'] for a in manifest['artifacts']}
           assert 'mrs/apns-domain.mrs' in paths and 'mrs/apns-ipcidr.mrs' in paths
           assert 'mrs/security-direct-domain.mrs' in paths and 'mrs/security-direct-ipcidr.mrs' in paths
+          assert 'mrs/private-relay-domain.mrs' in paths
+          assert 'rulesets/private-relay.list' in paths
           assert not any('.mrs-src' in p for p in paths)
           print('Manifest valid:', len(paths), 'artifacts')
 
@@ -266,6 +274,9 @@ jobs:
             const out1 = ctx.main({ "proxy-groups": [{ name: apnsPolicy }], rules: ["MATCH,DIRECT"] });
             if (!out1.ipv6 || !out1.dns || out1.dns.ipv6 !== false) throw new Error("DNS/IPv6 invalid");
             if (!out1.rules.includes("DOMAIN-SUFFIX,push.apple.com," + apnsPolicy)) throw new Error("APNs rule missing");
+            if (out1.rules.some((r) => r.includes("mask.icloud.com") || r.includes("gspe1-ssl.ls.apple.com"))) {
+              throw new Error("desktop-override.js must not inject private-relay rules");
+            }
             if (!out1.rules.some((r) => r.startsWith("AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((OR,((GEOSITE,cn),(GEOIP,CN,no-resolve),") && r.endsWith(",REJECT"))) {
               throw new Error("QUIC block missing");
             }
@@ -364,12 +375,11 @@ jobs:
           import json, os, sys
           from pathlib import Path
           sys.path.insert(0, "scripts")
-          from upstream_plan import plan_upstream_buckets
+          from upstream_plan import expected_bundled_ruleset_paths, plan_upstream_buckets
 
-          expected_buckets = plan_upstream_buckets(
-              Path("subconverter/tower-main.ini.tmpl").read_text(encoding="utf-8")
-          )
-          expected_paths = {b.rel_path("rulesets") for b in expected_buckets}
+          tmpl_text = Path("subconverter/tower-main.ini.tmpl").read_text(encoding="utf-8")
+          expected_buckets = plan_upstream_buckets(tmpl_text)
+          expected_paths = expected_bundled_ruleset_paths(tmpl_text, "rulesets")
 
           doc = json.loads(Path("/tmp/release-dist/manifest.json").read_text(encoding="utf-8"))
           actual_sha = doc["source_commit"]
@@ -380,14 +390,18 @@ jobs:
           arts = doc["artifacts"]
           paths = {a["path"] for a in arts}
           bundled = [a for a in arts if a.get("category") == "bundled_ruleset"]
+          mrs_entries = [a for a in arts if a.get("category") == "mrs"]
           bundled_paths = {a["path"] for a in bundled}
-          assert len(bundled) == len(expected_buckets) and bundled_paths == expected_paths, (
-              f"bundled ruleset mismatch: expected {len(expected_buckets)} ({sorted(expected_paths)}), "
+          assert len(expected_buckets) > 0
+          assert len(bundled) == len(expected_paths) and bundled_paths == expected_paths, (
+              f"bundled ruleset mismatch: expected {len(expected_paths)} ({sorted(expected_paths)}), "
               f"got {len(bundled)} ({sorted(bundled_paths)})"
           )
+          assert "rulesets/private-relay.list" in paths
+          assert "mrs/private-relay-domain.mrs" in paths
           assert all(a.get("rule_count", 0) > 0 and a.get("bytes", 0) > 0 for a in bundled)
           assert not any(p.startswith(".") or "/." in p for p in paths)
-          print(f"Release manifest verified: {len(arts)} artifacts ({len(bundled)} bundled rulesets + 4 mrs)")
+          print(f"Release manifest verified: {len(arts)} artifacts ({len(bundled)} bundled rulesets + {len(mrs_entries)} mrs)")
           '
 
       - name: Append upstream bundle summary to Step Summary
@@ -533,20 +547,22 @@ jobs:
           import json, sys
           from pathlib import Path
           sys.path.insert(0, "scripts")
-          from upstream_plan import plan_upstream_buckets
+          from upstream_plan import expected_bundled_ruleset_paths, plan_upstream_buckets
 
-          expected_buckets = plan_upstream_buckets(
-              Path("subconverter/tower-main.ini.tmpl").read_text(encoding="utf-8")
-          )
-          expected_paths = {b.rel_path("rulesets") for b in expected_buckets}
+          tmpl_text = Path("subconverter/tower-main.ini.tmpl").read_text(encoding="utf-8")
+          expected_buckets = plan_upstream_buckets(tmpl_text)
+          expected_paths = expected_bundled_ruleset_paths(tmpl_text, "rulesets")
           doc = json.loads(Path("/tmp/release-dist/manifest.json").read_text(encoding="utf-8"))
           arts = doc["artifacts"]
           paths = {a["path"] for a in arts}
           bundled = [a for a in arts if a.get("category") == "bundled_ruleset"]
           bundled_paths = {a["path"] for a in bundled}
-          assert len(bundled) == len(expected_buckets) and bundled_paths == expected_paths, (
-              f"bundled ruleset mismatch: expected {len(expected_buckets)}, got {len(bundled)}"
+          assert len(expected_buckets) > 0
+          assert len(bundled) == len(expected_paths) and bundled_paths == expected_paths, (
+              f"bundled ruleset mismatch: expected {len(expected_paths)}, got {len(bundled)}"
           )
+          assert "rulesets/private-relay.list" in paths
+          assert "mrs/private-relay-domain.mrs" in paths
           assert all(a.get("rule_count", 0) > 0 and a.get("bytes", 0) > 0 for a in bundled)
           assert not any(p.startswith(".") or "/." in p for p in paths)
           print(f"Refresh manifest verified: {len(arts)} artifacts ({len(bundled)} bundled rulesets)")

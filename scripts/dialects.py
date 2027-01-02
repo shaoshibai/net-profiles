@@ -502,9 +502,14 @@ def render_egern_yaml(
             lines.append(f"{inner_pad}policy: {json.dumps(policy, ensure_ascii=False)}")
         return "\n".join(lines)
 
+    emit_val = (
+        lowered.value.lower()
+        if lowered.rule_type == RuleType.PROTOCOL
+        else lowered.value
+    )
     lines = [
         f"{pad}- {key}:",
-        f"{inner_pad}match: {json.dumps(lowered.value, ensure_ascii=False)}",
+        f"{inner_pad}match: {json.dumps(emit_val, ensure_ascii=False)}",
     ]
     if "no-resolve" in lowered.options:
         lines.append(f"{inner_pad}no_resolve: true")

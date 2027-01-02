@@ -29,6 +29,7 @@ mock_env:
     "copilot-proxy.githubusercontent.com": ["140.82.112.22"]
     "www.paypal.com": ["151.101.1.21"]
     "unlisted-domestic-bank.example": ["114.114.114.114"]
+    "01.ai": ["114.114.114.114"]
     "unknown-overseas-app.example": ["93.184.216.34"]
     "live-push.example.com": ["198.51.100.25"]
   geoip:
@@ -531,4 +532,128 @@ cases:
       policy: "@direct"
       tier: 5
       dns_resolved: false
+
+  # ==================== PR-2b 结构修复：Private Relay 解毒 / Apple OTA 提级 / global.txt TLD 清理 ====================
+  - name: "tier2_apple_ota_updates_cdn_promoted_direct"
+    probe:
+      host: "updates.cdn-apple.com"
+      dst_port: 443
+    expect:
+      policy: "@direct"
+      max_tier: 2
+      dns_resolved: false
+
+  - name: "tier2_apple_ota_iosapps_itunes_promoted_direct"
+    probe:
+      host: "iosapps.itunes.apple.com"
+      dst_port: 443
+    expect:
+      policy: "@direct"
+      max_tier: 2
+      dns_resolved: false
+
+  - name: "tier3_private_relay_probe_unmounted_goes_apple"
+    probe:
+      host: "gspe1-ssl.ls.apple.com"
+      dst_port: 443
+    expect:
+      policy: "@apple"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_ai_apple_intelligence_cp4_cloudflare"
+    probe:
+      host: "cp4.cloudflare.com"
+      dst_port: 443
+    expect:
+      policy: "@ai"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_ai_apple_intelligence_relay_cloudflare"
+    probe:
+      host: "apple-relay.cloudflare.com"
+      dst_port: 443
+    expect:
+      policy: "@ai"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier3_ai_apple_intelligence_relay_fastly"
+    probe:
+      host: "apple-relay.fastly-edge.com"
+      dst_port: 443
+    expect:
+      policy: "@ai"
+      tier: 3
+      dns_resolved: false
+
+  - name: "tier5_domestic_hk_jd_not_shadowed_by_global"
+    probe:
+      host: "jd.hk"
+      dst_port: 443
+    expect:
+      policy: "@direct"
+      tier: 5
+      dns_resolved: false
+
+  - name: "tier5_domestic_fm_douban_not_shadowed_by_global"
+    probe:
+      host: "douban.fm"
+      dst_port: 443
+    expect:
+      policy: "@direct"
+      tier: 5
+      dns_resolved: false
+
+  - name: "tier5_direct_adguard_local_not_shadowed_by_global"
+    probe:
+      host: "local.adguard.org"
+      dst_port: 443
+    expect:
+      policy: "@direct"
+      tier: 5
+      dns_resolved: false
+
+  - name: "tier5_domestic_ai_01ai_tld_cleaned_geoip_direct"
+    probe:
+      host: "01.ai"
+      dst_port: 443
+    expect:
+      # 生产 @release 聚合产物（--mode bundle）已剥离 global.txt 的 DOMAIN-SUFFIX,ai，01.ai 精准落入 GEOIP,CN 直连
+      policy: "@direct"
+      tier: 5
+      dns_resolved: true
+      matched_type: "GEOIP"
+    expect_by_mode:
+      # 未经构建期 TLD 剥离的原始上游（stub / online）中 global.txt 仍含 DOMAIN-SUFFIX,ai
+      stub:
+        policy: "@proxy"
+        tier: 5
+        dns_resolved: false
+        matched_type: "DOMAIN-SUFFIX"
+      online:
+        policy: "@proxy"
+        tier: 5
+        dns_resolved: false
+        matched_type: "DOMAIN-SUFFIX"
+
+  - name: "tier5_overseas_jp_tld_still_proxied"
+    probe:
+      host: "example.jp"
+      dst_port: 443
+    expect:
+      policy: "@proxy"
+      tier: 5
+      dns_resolved: false
+
+  - name: "tier5_overseas_uk_tld_still_proxied"
+    probe:
+      host: "shop.uk"
+      dst_port: 443
+    expect:
+      policy: "@proxy"
+      tier: 5
+      dns_resolved: false
+
 

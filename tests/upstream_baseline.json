@@ -35,17 +35,6 @@
       "max_spike_ratio": 0.5,
       "last_checked": "2026-12-26T00:29:00Z"
     },
-    "https://ruleset.skk.moe/Clash/non_ip/apple_intelligence.txt": {
-      "short_name": "non_ip/apple_intelligence.txt",
-      "format": "classical",
-      "valid_rules": 5,
-      "sha256": "f154b0909bb142758839d02ef916c263200ff76dd88bc5d45751d6585d934eb9",
-      "min_rules": 2,
-      "min_abs_delta": 10,
-      "max_drop_ratio": 0.3,
-      "max_spike_ratio": 0.5,
-      "last_checked": "2026-12-26T00:29:00Z"
-    },
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/youtube.list": {
       "short_name": "classical/youtube.list",
       "format": "classical",

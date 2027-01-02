@@ -45,6 +45,8 @@ from profile import (  # noqa: E402
     load_profile,
 )
 from upstream_plan import (  # noqa: E402
+    DERIVED_DIRECT_DNS_FILENAME,
+    STATIC_RULESET_FILENAMES,
     plan_upstream_buckets,
     resolve_bucket_url,
     rewrite_tower_upstreams,
@@ -53,12 +55,14 @@ from validator import validate_rules, validate_security_invariants  # noqa: E402
 
 ROOT = SCRIPT_DIR.parent
 SOURCE_FILE = ROOT / "source" / "security-source.yaml"
+PRIVATE_RELAY_SOURCE_FILE = ROOT / "source" / "private-relay.yaml"
 APNS_RULES_FILE = ROOT / "rules" / "apns.list"
 TOWER_INI_FILE = ROOT / "subconverter" / "tower-main.ini"
 TOWER_TMPL_FILE = ROOT / "subconverter" / "tower-main.ini.tmpl"
 
 BANNER = "# Auto-generated from source/security-source.yaml. DO NOT EDIT DIRECTLY."
 APNS_BANNER = "# Auto-generated from rules/apns.list & source/security-source.yaml. DO NOT EDIT DIRECTLY."
+PRIVATE_RELAY_BANNER = "# Auto-generated from source/private-relay.yaml. DO NOT EDIT DIRECTLY."
 JS_BANNER = "// Auto-generated from source/security-source.yaml & rules/apns.list. DO NOT EDIT DIRECTLY."
 
 APNS_START_MARKER = "; >>> AUTO-SYNC:APNS:START <<<"
@@ -209,6 +213,158 @@ def _make_quic_block_rule() -> RuleIR:
         has_policy=True,
         inherited_only=frozenset({"stash", "mihomo", "mihomo_desktop"}),
     )
+
+
+def _make_private_relay_egern_udp443_rule(
+    source_rel: str = "source/private-relay.yaml",
+) -> RuleIR:
+    """构造 Egern 专用 mask.icloud.com UDP:443 QUIC 拒连回退规则（强制秒切 HTTP/2 TCP mask-h2，绝不阻断 TCP）。"""
+    loc = SourceLoc(file=source_rel, line=12, module="private-relay-guard", tier=1)
+    return parse_rule_line(
+        "AND,((DOMAIN,mask.icloud.com),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT",
+        loc=loc,
+        has_policy=True,
+        inherited_only=frozenset({"egern"}),
+    )
+
+
+_REQUIRED_PRIVATE_RELAY_PROBE: tuple[str, ...] = ("gspe1-ssl.ls.apple.com",)
+_REQUIRED_PRIVATE_RELAY_ENDPOINTS: tuple[str, ...] = (
+    "mask.icloud.com",
+    "mask-h2.icloud.com",
+    "mask-api.icloud.com",
+    "mask.apple-dns.net",
+    "mask-t.apple-dns.net",
+    "oblivious.icloud.com",
+)
+
+
+def load_private_relay_ir(
+    source_path: Path = PRIVATE_RELAY_SOURCE_FILE,
+    *,
+    profile: ProfileConfig,
+    root: Path = ROOT,
+) -> tuple[list[RuleIR], RuleIR | None, str, list[Diagnostic]]:
+    """解析 source/private-relay.yaml 并执行 enable-only 安全红线校验。
+
+    返回 `(pure_ir, egern_udp443_ir, default_policy, diagnostics)`。
+    """
+    rel_file = (
+        str(source_path.relative_to(root))
+        if source_path.is_relative_to(root)
+        else str(source_path)
+    )
+    loc0 = SourceLoc(file=rel_file, line=1, module="private-relay", tier=1)
+    diags: list[Diagnostic] = []
+
+    if not source_path.exists():
+        diags.append(
+            Diagnostic(
+                level="ERROR",
+                code="E007_INVARIANT",
+                message=f"未找到 iCloud 私密转送单一数据源: {rel_file}",
+                loc=loc0,
+            )
+        )
+        return [], None, "", diags
+
+    raw_text = source_path.read_text(encoding="utf-8")
+    doc = yaml.safe_load(raw_text)
+    if not isinstance(doc, dict):
+        diags.append(
+            Diagnostic(
+                level="ERROR",
+                code="E007_INVARIANT",
+                message=f"{rel_file} 顶层必须为 YAML 映射对象",
+                loc=loc0,
+            )
+        )
+        return [], None, "", diags
+
+    # 红线校验：严禁在 source/private-relay.yaml 中声明任何 REJECT / block 降级动作
+    for forbidden_key in ("block_domains", "reject_domains", "action"):
+        if forbidden_key in doc:
+            diags.append(
+                Diagnostic(
+                    level="ERROR",
+                    code="E007_INVARIANT",
+                    message=f"{rel_file} 仅支持 enable 双跳启用模式，严禁配置 {forbidden_key}",
+                    loc=loc0,
+                )
+            )
+
+    policy_key = str(doc.get("default_policy_key", "region_us")).strip() or "region_us"
+    if policy_key not in profile.policies:
+        diags.append(
+            Diagnostic(
+                level="ERROR",
+                code="E007_PROFILE_INVALID",
+                message=f"{rel_file} 引用的 default_policy_key='{policy_key}' 在 profile.yaml policies 中未定义",
+                loc=loc0,
+            )
+        )
+        return [], None, "", diags
+
+    default_policy = profile.policy(policy_key)
+    if default_policy.upper() in ("REJECT", "REJECT-DROP"):
+        diags.append(
+            Diagnostic(
+                level="ERROR",
+                code="E007_INVARIANT",
+                message=f"{rel_file} 默认策略严禁指向 {default_policy}（禁止对 mask* 域名做域名级 REJECT 降级）",
+                loc=loc0,
+            )
+        )
+
+    raw_items: list[tuple[str, int, frozenset[str], frozenset[str]]] = []
+    for section in ("region_probe", "relay_endpoints"):
+        raw_items.extend(
+            parse_yaml_string_list_items(source_path, (section,), root=root)
+        )
+
+    seen: set[str] = set()
+    pure_ir: list[RuleIR] = []
+    for domain, lineno, only_targets, lint_ignore in raw_items:
+        norm = domain.strip().lower().strip(".")
+        if not norm or norm in seen:
+            continue
+        if "*" in norm or "?" in norm:
+            diags.append(
+                Diagnostic(
+                    level="ERROR",
+                    code="E004_BAD_VALUE",
+                    message=f"{rel_file}:{lineno} 仅允许精确域名（DOMAIN），收到通配符: {domain}",
+                    loc=SourceLoc(file=rel_file, line=lineno, module="private-relay", tier=1),
+                )
+            )
+            continue
+        seen.add(norm)
+        pure_ir.append(
+            RuleIR(
+                rule_type=RuleType.DOMAIN,
+                value=norm,
+                policy=default_policy,
+                options=(),
+                children=(),
+                loc=SourceLoc(file=rel_file, line=lineno, module="private-relay", tier=1),
+                only_targets=only_targets,
+                lint_ignore=lint_ignore,
+            )
+        )
+
+    for required in _REQUIRED_PRIVATE_RELAY_PROBE + _REQUIRED_PRIVATE_RELAY_ENDPOINTS:
+        if required not in seen:
+            diags.append(
+                Diagnostic(
+                    level="ERROR",
+                    code="E007_INVARIANT",
+                    message=f"{rel_file} 缺少必需的 Private Relay 精确域名: {required}",
+                    loc=loc0,
+                )
+            )
+
+    egern_udp443_ir = _make_private_relay_egern_udp443_rule(rel_file)
+    return pure_ir, egern_udp443_ir, default_policy, diags
 
 
 def load_synced_direct_ir(
@@ -479,6 +635,7 @@ def compile_pipeline(
     profile_path: Path | str = DEFAULT_PROFILE_FILE,
     profile: ProfileConfig | None = None,
     source_file: Path = SOURCE_FILE,
+    private_relay_file: Path = PRIVATE_RELAY_SOURCE_FILE,
     apns_file: Path = APNS_RULES_FILE,
     tower_tmpl_file: Path = TOWER_TMPL_FILE,
     root: Path = ROOT,
@@ -501,6 +658,9 @@ def compile_pipeline(
                 "apns_pure_ir": [],
                 "apns_5223_ir": None,
                 "quic_block_ir": None,
+                "private_relay_pure_ir": [],
+                "private_relay_egern_udp443_ir": None,
+                "private_relay_policy": "",
                 "synced_direct_ir": [],
                 "extra_direct_ir": [],
                 "extra_proxy_ir": [],
@@ -529,7 +689,7 @@ def compile_pipeline(
         plan_upstream_buckets(tower_tmpl_text) if tower_tmpl_text else []
     )
 
-    # 2. 解析单一纯规则源 rules/apns.list
+    # 2. 解析单一纯规则源 rules/apns.list 与 source/private-relay.yaml
     if not apns_file.exists():
         all_diags.append(
             Diagnostic(
@@ -551,6 +711,14 @@ def compile_pipeline(
             reject_inline_policy=True,
         )
         all_diags.extend(parse_diags)
+
+    (
+        private_relay_pure_ir,
+        private_relay_egern_udp443_ir,
+        private_relay_policy,
+        pr_diags,
+    ) = load_private_relay_ir(private_relay_file, profile=profile, root=root)
+    all_diags.extend(pr_diags)
 
     # 3. 构造派生规则、security-source.yaml 同步规则与个人扩展规则 IR
     apns_5223_ir = _make_apns_5223_rule(apns_policy)
@@ -599,8 +767,12 @@ def compile_pipeline(
     all_diags.extend(validate_security_invariants(cfg, apns_pure_ir))
     all_diags.extend(validate_rules(tower_inline_ir))
 
+    private_relay_overlay_ir: list[RuleIR] = (
+        ([private_relay_egern_udp443_ir] if private_relay_egern_udp443_ir is not None else [])
+        + private_relay_pure_ir
+    )
     client_overlay_ir = apns_pure_ir + [apns_5223_ir, quic_block_ir] + desktop_process_ir
-    overlay_diags = validate_rules(client_overlay_ir)
+    overlay_diags = validate_rules(client_overlay_ir) + validate_rules(private_relay_overlay_ir)
     seen_diag_keys = {(d.level, d.code, d.loc, d.message) for d in all_diags}
     for d in overlay_diags:
         key = (d.level, d.code, d.loc, d.message)
@@ -626,6 +798,7 @@ def compile_pipeline(
         "extra_proxy": sub_ext_proxy,
     }
 
+    apple_pr_clients = frozenset({"egern", "surge", "stash", "shadowrocket"})
     for client_name in (
         "surge",
         "egern",
@@ -637,7 +810,11 @@ def compile_pipeline(
         l_apns, d1 = lower_rules_for_client(apns_pure_ir + [apns_5223_ir], client_name)
         l_quic, d2 = lower_rules_for_client([quic_block_ir], client_name)
         l_proc, d3 = lower_rules_for_client(desktop_process_ir, client_name)
-        for d in d1 + d2 + d3:
+        if client_name in apple_pr_clients:
+            l_pr, d4 = lower_rules_for_client(private_relay_overlay_ir, client_name)
+        else:
+            l_pr, d4 = [], []
+        for d in d1 + d2 + d3 + d4:
             key = (d.level, d.code, d.loc, d.message)
             if key not in seen_diag_keys:
                 seen_diag_keys.add(key)
@@ -646,6 +823,7 @@ def compile_pipeline(
             "apns": l_apns,
             "quic": l_quic,
             "process": l_proc,
+            "private_relay": l_pr,
         }
 
     return {
@@ -657,6 +835,9 @@ def compile_pipeline(
         "apns_pure_ir": apns_pure_ir,
         "apns_5223_ir": apns_5223_ir,
         "quic_block_ir": quic_block_ir,
+        "private_relay_pure_ir": private_relay_pure_ir,
+        "private_relay_egern_udp443_ir": private_relay_egern_udp443_ir,
+        "private_relay_policy": private_relay_policy,
         "synced_direct_ir": synced_direct_ir,
         "extra_direct_ir": extra_direct_ir,
         "extra_proxy_ir": extra_proxy_ir,
@@ -798,9 +979,14 @@ def build_egern(cfg: dict, profile: ProfileConfig) -> str:
     add_forward(egern_proxy_domains, "proxy_doh")
     add_forward(system_domains, "system")
     add_forward(cn_extra_domains, "cn_doh")
+    egern_dns_ruleset_url = profile.repo.asset_url(
+        f"{profile.upstream.ruleset_dir}/{DERIVED_DIRECT_DNS_FILENAME}",
+        ref=profile.upstream.release_ref,
+        cdn=profile.upstream.cdn,
+    )
     forward_blocks.append(
         "    - proxy_rule_set:\n"
-        f"        match: {dns['egern_domestic_ruleset']}\n"
+        f"        match: {egern_dns_ruleset_url}\n"
         "        value: cn_doh"
     )
     forward_blocks.append(
@@ -1310,6 +1496,123 @@ def build_shadowrocket_apns_guard(
     )
 
 
+def build_private_relay_pure_list(pure_ir: list[RuleIR]) -> str:
+    """渲染无策略名的 iCloud 私密转送纯规则集（供跨端 rule-set / Mihomo .mrs 复用）。"""
+    lines = [
+        PRIVATE_RELAY_BANNER,
+        "# iCloud Private Relay enable-only pure ruleset (zero policy name, 1 region probe + 6 relay endpoints).",
+        "# Route to an overseas proxy group (e.g. US) to enable double-hop Private Relay; never REJECT mask* domains.",
+    ]
+    for r in pure_ir:
+        lines.append(f"{r.rule_type.value},{r.value}")
+    return "\n".join(lines) + "\n"
+
+
+def build_egern_private_relay_guard(
+    lowered_pr: list[LoweredRule], default_policy: str, profile: ProfileConfig
+) -> str:
+    safe_comment_policy = _single_line(default_policy)
+    mod_name, mod_desc, mod_author = profile.module_meta("private_relay", "egern")
+    compat_desc = (
+        f"默认指向主配置「{default_policy}」策略组；"
+        "独立挂载至第三方机场配置时请改为目标海外节点/策略组名（如 PROXY）"
+    )
+
+    rule_blocks = [
+        render_egern_yaml(
+            r,
+            policy_override=(
+                None if r.policy == "REJECT" else "{{{PRIVATE_RELAY_POLICY}}}"
+            ),
+            indent=2,
+        )
+        for r in lowered_pr
+    ]
+
+    return (
+        f"{PRIVATE_RELAY_BANNER}\n"
+        f"# 可选模块（仅 enable 双跳启用模式，未挂载时零副作用）：默认指向主配置「{safe_comment_policy}」策略组；\n"
+        "# 若独立挂载至第三方机场配置（无该策略组），请在 Egern 模块参数 compat_arguments 中修改 PRIVATE_RELAY_POLICY。\n"
+        "# 顶部已内置 mask.icloud.com UDP:443 拒连规则以强制快速回退 HTTP/2（mask-h2），绝不阻断 TCP。\n"
+        f"name: {yaml_scalar(mod_name)}\n"
+        f"description: {yaml_scalar(mod_desc)}\n"
+        f"author: {yaml_scalar(mod_author)}\n"
+        "compat_arguments:\n"
+        f"  PRIVATE_RELAY_POLICY: {yaml_scalar(default_policy)}\n"
+        f"compat_arguments_desc: {yaml_scalar(compat_desc)}\n\n"
+        "rules:\n"
+        + "\n".join(rule_blocks)
+        + "\n"
+    )
+
+
+def build_surge_private_relay_guard(
+    lowered_pr: list[LoweredRule], default_policy: str, profile: ProfileConfig
+) -> str:
+    safe_policy = _single_line(default_policy)
+    mod_name, mod_desc, _ = profile.module_meta("private_relay", "surge")
+    rules = [
+        render_classical(r, policy_override="{{{PRIVATE_RELAY_POLICY}}}")
+        for r in lowered_pr
+    ]
+
+    return (
+        f"{PRIVATE_RELAY_BANNER}\n"
+        f"# 可选模块（仅 enable 双跳启用模式，未挂载时零副作用）：默认指向主配置「{safe_policy}」策略组；\n"
+        "# 若独立挂载至第三方机场配置（无该策略组），请在 Surge 模块参数界面修改 PRIVATE_RELAY_POLICY。\n"
+        "# QUIC 快速回退 HTTP/2 依赖宿主 security-base.sgmodule 中的 block-quic = all-proxy。\n"
+        f"#!name={_single_line(mod_name)}\n"
+        f"#!desc={_single_line(mod_desc)}\n"
+        f"#!arguments=PRIVATE_RELAY_POLICY:{safe_policy}\n"
+        f"#!arguments-desc=默认指向主配置「{safe_policy}」策略组；独立挂载至第三方机场配置时请改为目标海外策略组名\n\n"
+        "[Rule]\n"
+        + "\n".join(rules)
+        + "\n"
+    )
+
+
+def build_stash_private_relay_guard(
+    lowered_pr: list[LoweredRule], default_policy: str, profile: ProfileConfig
+) -> str:
+    safe_policy = _single_line(default_policy)
+    mod_name, mod_desc, _ = profile.module_meta("private_relay", "stash")
+    rules = [render_classical(r) for r in lowered_pr]
+
+    return (
+        f"{PRIVATE_RELAY_BANNER}\n"
+        f"# 可选模块（仅 enable 双跳启用模式，未挂载时零副作用）：兼容 Stash 3.x / 5.x，默认指向主配置「{safe_policy}」策略组；\n"
+        f"# 若独立挂载至第三方机场配置（无该策略组），请将下方所有「{safe_policy}」替换为目标海外策略组名（如 PROXY）。\n"
+        "# QUIC 快速回退 HTTP/2 依赖宿主 security-base.stoverride 中的非国内 UDP:443 拦截规则。\n"
+        f"name: {yaml_scalar(mod_name)}\n"
+        f"desc: {yaml_scalar(mod_desc)}\n\n"
+        "rules:\n"
+        f"{yaml_list(rules, indent=2, quote=True)}\n"
+    )
+
+
+def build_shadowrocket_private_relay_guard(
+    lowered_pr: list[LoweredRule], default_policy: str, profile: ProfileConfig
+) -> str:
+    safe_policy = _single_line(default_policy)
+    mod_name, mod_desc, _ = profile.module_meta("private_relay", "shadowrocket")
+    # 红线保护：Shadowrocket 模块严禁混入 AND 规则，仅允许纯 DOMAIN 条目
+    if any(r.rule_type != RuleType.DOMAIN for r in lowered_pr):
+        raise ValueError("红线违规：Shadowrocket private-relay-guard 仅允许纯 DOMAIN 规则，严禁写入 AND 规则")
+    rules = [render_classical(r) for r in lowered_pr]
+
+    return (
+        f"{PRIVATE_RELAY_BANNER}\n"
+        f"# 可选模块（仅 enable 双跳启用模式，未挂载时零副作用）：默认指向主配置「{safe_policy}」策略组；\n"
+        f"# 若独立挂载至第三方机场配置（无该策略组），请将下方所有「{safe_policy}」替换为目标海外策略组名（如 PROXY）。\n"
+        "# 仅含 7 条纯 DOMAIN 规则（零 AND 规则），QUIC 快速回退 HTTP/2 依赖宿主 security-base.module 中的 block-quic = all-proxy。\n"
+        f"#!name={_single_line(mod_name)}\n"
+        f"#!desc={_single_line(mod_desc)}\n\n"
+        "[Rule]\n"
+        + "\n".join(rules)
+        + "\n"
+    )
+
+
 def replace_sync_block(
     content: str, start_marker: str, end_marker: str, block: str
 ) -> str:
@@ -1419,6 +1722,7 @@ def build_mrs_rule_sets(result: dict[str, Any]) -> dict[str, list[RuleIR]]:
     return {
         "apns": apns_group,
         "security-direct": security_direct,
+        "private-relay": list(result["private_relay_pure_ir"]),
     }
 
 
@@ -1436,7 +1740,15 @@ def collect_artifact_metadata(
         raise RuntimeError(f"编译校验失败，无法收集产物元数据: {msg}")
 
     lowered = result["lowered"]
-    ir_rule_count = len(result["tower_inline_ir"]) + len(result["desktop_process_ir"]) + 2
+    pr_extra = 1 if result["private_relay_egern_udp443_ir"] is not None else 0
+    ir_rule_count = (
+        len(result["tower_inline_ir"])
+        + len(result["desktop_process_ir"])
+        + len(result["private_relay_pure_ir"])
+        + pr_extra
+        + 2
+    )
+    pr_policy = result["private_relay_policy"]
 
     client_file_specs: dict[str, list[dict[str, Any]]] = {
         "egern": [
@@ -1449,6 +1761,12 @@ def collect_artifact_metadata(
                 "path": "modules/egern/apns-guard.yaml",
                 "role": "APNs 守卫（置顶 + 5223 补漏 + compat_arguments）",
                 "rule_count": len(lowered["egern"]["apns"]),
+            },
+            {
+                "path": "modules/egern/private-relay-guard.yaml",
+                "role": "可选：iCloud 私密转送双跳守卫（UDP:443 拒连回退 + compat_arguments）",
+                "rule_count": len(lowered["egern"]["private_relay"]),
+                "import_note": f"可选双跳启用模块（未挂载零副作用），默认指向 `{pr_policy}`；内置 mask.icloud.com UDP:443 拒连回退 HTTP/2",
             },
         ],
         "mihomo": [
@@ -1485,6 +1803,12 @@ def collect_artifact_metadata(
                 "role": "APNs 守卫（置顶 + 5223 补漏 + MITM 排除）",
                 "rule_count": len(lowered["stash"]["apns"]),
             },
+            {
+                "path": "modules/stash/private-relay-guard.stoverride",
+                "role": "可选：iCloud 私密转送双跳守卫（仅 enable 模式）",
+                "rule_count": len(lowered["stash"]["private_relay"]),
+                "import_note": f"可选双跳启用模块（未挂载零副作用），默认指向 `{pr_policy}`；QUIC 回退依赖 security-base.stoverride",
+            },
         ],
         "surge": [
             {
@@ -1497,6 +1821,12 @@ def collect_artifact_metadata(
                 "role": "APNs 守卫（#!arguments + 5223 补漏）",
                 "rule_count": len(lowered["surge"]["apns"]),
             },
+            {
+                "path": "modules/surge/private-relay-guard.sgmodule",
+                "role": "可选：iCloud 私密转送双跳守卫（#!arguments 参数化）",
+                "rule_count": len(lowered["surge"]["private_relay"]),
+                "import_note": f"可选双跳启用模块（未挂载零副作用），默认指向 `{pr_policy}`；QUIC 回退依赖 block-quic = all-proxy",
+            },
         ],
         "shadowrocket": [
             {
@@ -1508,6 +1838,12 @@ def collect_artifact_metadata(
                 "path": "modules/shadowrocket/apns-guard.module",
                 "role": "APNs 守卫（置顶 + 5223 补漏 + MITM 排除）",
                 "rule_count": len(lowered["shadowrocket"]["apns"]),
+            },
+            {
+                "path": "modules/shadowrocket/private-relay-guard.module",
+                "role": "可选：iCloud 私密转送双跳守卫（纯 DOMAIN 零 AND）",
+                "rule_count": len(lowered["shadowrocket"]["private_relay"]),
+                "import_note": f"可选双跳启用模块（未挂载零副作用），默认指向 `{pr_policy}`；QUIC 回退依赖 block-quic = all-proxy",
             },
         ],
     }
@@ -1530,6 +1866,15 @@ def collect_artifact_metadata(
             "subscribe_url": profile.repo.raw_url("rules/apns.list"),
             "jsdelivr_url": profile.repo.jsdelivr_url("rules/apns.list"),
             "import_note": "可独立作为 rule-set 引用；5223 补漏由各端 apns-guard 注入",
+        },
+        {
+            "label": "iCloud 私密转送纯规则源",
+            "path": "rulesets/private-relay.list",
+            "role": "可选双跳启用无策略名纯规则源（1 地区探测域 + 6 中继端点，仅 enable）",
+            "rule_count": len(result["private_relay_pure_ir"]),
+            "subscribe_url": profile.repo.raw_url("rulesets/private-relay.list"),
+            "jsdelivr_url": profile.repo.jsdelivr_url("rulesets/private-relay.list"),
+            "import_note": f"可选独立挂载（如 Mihomo / 第三方 rule-set），指向 `{pr_policy}` 等海外组启用双跳；严禁对 mask* 写 REJECT",
         },
     ]
 
@@ -1559,6 +1904,7 @@ def collect_artifact_metadata(
         ("apns", "ipcidr"): f"指向 `{profile.policy('apns')}`，务必搭配 `no-resolve`；残余 `AND` 规则由守卫模块承接",
         ("security-direct", "domain"): f"指向 `{profile.policy('direct')}`（银行/政务/一键登录/高敏直连域）",
         ("security-direct", "ipcidr"): f"指向 `{profile.policy('direct')}`，务必搭配 `no-resolve`；桌面进程规则由 `desktop-override.js` 承接",
+        ("private-relay", "domain"): f"可选：指向 `{pr_policy}` 启用 iCloud 私密转送双跳（不注入桌面覆写，严禁改写为 REJECT）",
     }
     for group_name, rules in mrs_rule_sets.items():
         buckets = bucket_rules_for_mrs(rules)
@@ -1617,6 +1963,24 @@ def collect_artifact_metadata(
             }
         )
 
+    derived_dns_rel = f"{profile.upstream.ruleset_dir}/{DERIVED_DIRECT_DNS_FILENAME}"
+    derived_rulesets_meta = [
+        {
+            "bucket_id": DERIVED_DIRECT_DNS_FILENAME.removesuffix(".list"),
+            "filename": DERIVED_DIRECT_DNS_FILENAME,
+            "path": derived_dns_rel,
+            "tier": 5,
+            "policy_key": "direct",
+            "policy_name": "cn_doh（Egern DNS）",
+            "source_labels": ["derived:tier5-direct.list（纯 DOMAIN / DOMAIN-SUFFIX）"],
+            "release_url": profile.repo.asset_url(
+                derived_dns_rel,
+                ref=profile.upstream.release_ref,
+                cdn=profile.upstream.cdn,
+            ),
+        }
+    ]
+
     return {
         "repo_slug": profile.repo.slug,
         "subscribe_ref": profile.repo.subscribe_ref,
@@ -1636,6 +2000,7 @@ def collect_artifact_metadata(
         "client_artifacts": client_artifacts,
         "mrs_artifacts": mrs_artifacts,
         "upstream_buckets": upstream_buckets_meta,
+        "derived_rulesets": derived_rulesets_meta,
     }
 
 
@@ -1668,6 +2033,8 @@ def _artifact_category(rel_posix: str) -> str:
     if rel_posix.startswith("rules/"):
         return "ruleset"
     if rel_posix.startswith("rulesets/"):
+        if Path(rel_posix).name in STATIC_RULESET_FILENAMES:
+            return "ruleset"
         return "bundled_ruleset"
     if rel_posix.startswith("subconverter/"):
         return "subconverter"
@@ -1704,9 +2071,10 @@ def write_manifest(
         if any(part.startswith(".") for part in rel.parts) or rel.as_posix() == "manifest.json":
             continue
         rel_posix = rel.as_posix()
+        category = _artifact_category(rel_posix)
         entry: dict[str, Any] = {
             "path": rel_posix,
-            "category": _artifact_category(rel_posix),
+            "category": category,
             "bytes": file_path.stat().st_size,
             "sha256": _file_sha256(file_path),
         }
@@ -1723,7 +2091,7 @@ def write_manifest(
                 entry["behavior"] = "ipcidr"
             if "rule_count" in meta:
                 entry["rule_count"] = meta["rule_count"]
-        elif rel_posix.startswith("rulesets/"):
+        elif category == "bundled_ruleset":
             fname = file_path.name
             bmeta = bundle_buckets.get(fname, {})
             if "tier" in bmeta:
@@ -1892,12 +2260,19 @@ def render_mihomo_smoke_config(profile: ProfileConfig) -> str:
                 "format": "mrs",
                 "path": "./mrs/security-direct-ipcidr.mrs",
             },
+            "private-relay-domain-mrs": {
+                "type": "file",
+                "behavior": "domain",
+                "format": "mrs",
+                "path": "./mrs/private-relay-domain.mrs",
+            },
         },
         "rules": [
             f"RULE-SET,apns-pure,{apns_p}",
             f"RULE-SET,apns-domain-mrs,{apns_p}",
             f"RULE-SET,apns-ipcidr-mrs,{apns_p},no-resolve",
             f"AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),{apns_p}",
+            f"RULE-SET,private-relay-domain-mrs,{proxy_ref}",
             f"RULE-SET,security-direct-domain-mrs,{direct_p}",
             f"RULE-SET,security-direct-ipcidr-mrs,{direct_p},no-resolve",
             f"DOMAIN-SUFFIX,openai.com,{proxy_p}",
@@ -1951,7 +2326,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--check-sync",
         action="store_true",
-        help="在内存完成编译与渲染后，逐字节校验工作区 subconverter/tower-main.ini 与全部 11 份 modules/* 是否与当前模板/配置同步（绝不覆写磁盘）",
+        help="在内存完成编译与渲染后，逐字节校验工作区 subconverter/tower-main.ini、rulesets/private-relay.list 与全部 modules/* 是否与当前模板/配置同步（绝不覆写磁盘）",
     )
     parser.add_argument(
         "--strict",
@@ -2040,7 +2415,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.check_only and not args.check_sync:
-        total_rules = len(result["tower_inline_ir"]) + len(result["desktop_process_ir"]) + 2
+        pr_extra = 1 if result["private_relay_egern_udp443_ir"] is not None else 0
+        total_rules = (
+            len(result["tower_inline_ir"])
+            + len(result["desktop_process_ir"])
+            + len(result["private_relay_pure_ir"])
+            + pr_extra
+            + 2
+        )
         print(
             f"Check PASSED: {total_rules} IR rules validated across "
             f"{len(result['lowered'])} targets "
@@ -2051,6 +2433,7 @@ def main(argv: list[str] | None = None) -> int:
     profile: ProfileConfig = result["profile"]
     cfg = result["cfg"]
     lowered = result["lowered"]
+    pr_policy = result["private_relay_policy"]
 
     rel_outputs: dict[str, str] = {
         # 6 份升级后的基础安全底座
@@ -2085,6 +2468,22 @@ def main(argv: list[str] | None = None) -> int:
         ),
         "modules/shadowrocket/apns-guard.module": build_shadowrocket_apns_guard(
             cfg, lowered["shadowrocket"]["apns"], profile
+        ),
+        # 4 份可选苹果生态 iCloud 私密转送（enable-only）双跳守卫模块 + 1 份跨端纯规则集
+        "modules/egern/private-relay-guard.yaml": build_egern_private_relay_guard(
+            lowered["egern"]["private_relay"], pr_policy, profile
+        ),
+        "modules/surge/private-relay-guard.sgmodule": build_surge_private_relay_guard(
+            lowered["surge"]["private_relay"], pr_policy, profile
+        ),
+        "modules/stash/private-relay-guard.stoverride": build_stash_private_relay_guard(
+            lowered["stash"]["private_relay"], pr_policy, profile
+        ),
+        "modules/shadowrocket/private-relay-guard.module": build_shadowrocket_private_relay_guard(
+            lowered["shadowrocket"]["private_relay"], pr_policy, profile
+        ),
+        "rulesets/private-relay.list": build_private_relay_pure_list(
+            result["private_relay_pure_ir"]
         ),
     }
 
@@ -2133,9 +2532,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
 
+        module_count = sum(1 for k in rel_outputs if k.startswith("modules/"))
         print(
             f"Sync check PASSED: all {len(expected_workspace)} workspace artifacts "
-            f"(subconverter/tower-main.ini + {len(rel_outputs)} modules) are up to date "
+            f"(subconverter/tower-main.ini + {module_count} modules + static rulesets) are up to date "
             f"(profile={profile.repo.slug})."
         )
         return 0
@@ -2188,12 +2588,17 @@ def main(argv: list[str] | None = None) -> int:
 
         rule_counts = {
             "rules/apns.list": len(result["apns_pure_ir"]),
+            "rulesets/private-relay.list": len(result["private_relay_pure_ir"]),
             "subconverter/tower-main.ini": len(result["tower_inline_ir"]),
             "modules/egern/apns-guard.yaml": len(lowered["egern"]["apns"]),
             "modules/mihomo/apns-guard.yaml": len(lowered["mihomo"]["apns"]),
             "modules/stash/apns-guard.stoverride": len(lowered["stash"]["apns"]),
             "modules/surge/apns-guard.sgmodule": len(lowered["surge"]["apns"]),
             "modules/shadowrocket/apns-guard.module": len(lowered["shadowrocket"]["apns"]),
+            "modules/egern/private-relay-guard.yaml": len(lowered["egern"]["private_relay"]),
+            "modules/surge/private-relay-guard.sgmodule": len(lowered["surge"]["private_relay"]),
+            "modules/stash/private-relay-guard.stoverride": len(lowered["stash"]["private_relay"]),
+            "modules/shadowrocket/private-relay-guard.module": len(lowered["shadowrocket"]["private_relay"]),
             "modules/mihomo/security-override.yaml": len(lowered["mihomo"]["quic"]),
             "modules/stash/security-base.stoverride": len(lowered["stash"]["quic"]),
             "modules/mihomo/desktop-override.js": (

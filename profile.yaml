@@ -84,6 +84,17 @@ modules:
         desc: "由 rules/apns.list 自动编译，置顶接管 APNs 域名/专用网段及 17.0.0.0/8:5223 纯 IP 补漏，并排除 MITM"
       stash:
         desc: "由 rules/apns.list 自动编译，置顶接管 APNs 域名/专用网段与 17.0.0.0/8:5223 纯 IP 补漏并首位排除 MITM"
+  private_relay:
+    enabled: true
+    name: "iCloud 私密转送（Private Relay）独立启用模块"
+    desc: "由 source/private-relay.yaml 自动编译，可选置顶接管地区探测与 6 个中继端点（默认指向美国节点，不注入桌面端覆写）"
+    author: "Custom"
+    homepage: "https://github.com/shaoshibai/net-profiles"
+    overrides:
+      egern:
+        desc: "由 source/private-relay.yaml 自动编译，附加 mask.icloud.com UDP 443 回退拒连并置顶接管 7 个私密转送域名"
+      stash:
+        desc: "由 source/private-relay.yaml 自动编译，置顶接管地区探测与 6 个中继端点（兼容 Stash 3.x / 5.x）"
 
 # 目标客户端展示顺序与导入说明（供 README 自动渲染与编译校验）
 targets:

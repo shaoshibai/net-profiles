@@ -401,7 +401,7 @@ dns:
         match: "ndcpp.com"
         value: cn_doh
     - proxy_rule_set:
-        match: https://ruleset.skk.moe/Clash/non_ip/domestic.txt
+        match: https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier5-direct-dns.list
         value: cn_doh
     - domain_wildcard:
         match: "*"
