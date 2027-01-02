@@ -62,6 +62,27 @@ REQUIRED_POLICY_KEYS: tuple[str, ...] = (
 
 REQUIRED_MODULE_KEYS: tuple[str, ...] = ("security", "apns")
 
+# 代理内核/分流规则保留字（忽略大小写）：严禁被 profile.yaml 的自定义策略组名占用，避免与内建动作冲突或生成自引用环路
+RESERVED_POLICY_NAMES: frozenset[str] = frozenset(
+    {
+        "DIRECT",
+        "REJECT",
+        "REJECT-DROP",
+        "REJECT-TINYGIF",
+        "REJECT-NO-DROP",
+        "PASS",
+        "COMPATIBLE",
+        "FINAL",
+        "GLOBAL",
+        "MATCH",
+    }
+)
+
+# custom_proxy_group= 中合法的内置终结策略目标（无需定义为独立 custom_proxy_group）
+BUILTIN_GROUP_TARGETS: frozenset[str] = frozenset(
+    {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
+)
+
 SUPPORTED_UPSTREAM_MODES: frozenset[str] = frozenset({"release_bundle", "direct"})
 SUPPORTED_UPSTREAM_CDNS: frozenset[str] = frozenset({"jsdelivr", "raw"})
 
@@ -393,17 +414,43 @@ def load_profile(
                     raw_base=raw_base,
                 )
 
-    # 3. policies 完整性校验
+    # 3. policies 完整性、保留字与唯一性校验（F-05）
     policies_raw = raw.get("policies")
     policies_map: dict[str, str] = {}
     if not isinstance(policies_raw, dict):
         diags.append(_err(rel_file, "缺少必填块 'policies'"))
     else:
+        seen_policy_vals: dict[str, str] = {}
         for k, v in policies_raw.items():
             if not _is_non_empty_str(k) or not _is_non_empty_str(v):
                 diags.append(_err(rel_file, f"policies.{k!r} 键值必须为非空字符串"))
+                continue
+            key_s = str(k).strip()
+            val_s = str(v).strip()
+            policies_map[key_s] = val_s
+
+            if val_s.upper() in RESERVED_POLICY_NAMES:
+                diags.append(
+                    _err(
+                        rel_file,
+                        f"policies.{key_s}={val_s!r} 与内核保留字冲突（禁止使用: "
+                        f"{', '.join(sorted(RESERVED_POLICY_NAMES))}），避免覆盖内置动作或产生策略组自引用",
+                    )
+                )
+
+            norm_val = val_s.casefold()
+            if norm_val in seen_policy_vals:
+                prev_key = seen_policy_vals[norm_val]
+                diags.append(
+                    _err(
+                        rel_file,
+                        f"policies.{key_s}={val_s!r} 与 policies.{prev_key} 策略组名重复，"
+                        "将导致 custom_proxy_group 重复定义或自引用环路",
+                    )
+                )
             else:
-                policies_map[str(k).strip()] = str(v).strip()
+                seen_policy_vals[norm_val] = key_s
+
         missing_keys = [k for k in REQUIRED_POLICY_KEYS if k not in policies_map]
         if missing_keys:
             diags.append(
@@ -667,4 +714,193 @@ def verify_fork_isolation(
         )
 
     return errors
+
+
+@dataclass(frozen=True)
+class CustomProxyGroupSpec:
+    """从渲染后的 tower-main.ini 解析出的 custom_proxy_group= 结构。"""
+
+    name: str
+    group_type: str  # select | fallback | url-test | load-balance
+    members: tuple[str, ...]  # 原始成员项（[]GroupRef 或节点筛选正则）
+    test_url: str | None = None
+    interval: int | None = None
+    timeout: int | None = None
+    line: int = 1
+
+
+_TIMED_GROUP_TYPES: frozenset[str] = frozenset({"fallback", "url-test", "load-balance"})
+_INTERVAL_SPEC_RE = re.compile(r"^(\d+)(?:,(\d+)(?:,(\d+))?)?$")
+
+
+def parse_custom_proxy_groups(rendered_tower_text: str) -> list[CustomProxyGroupSpec]:
+    """解析渲染后 tower-main.ini 中全部 custom_proxy_group= 定义（严格保序）。"""
+    specs: list[CustomProxyGroupSpec] = []
+    for lineno, raw in enumerate(rendered_tower_text.splitlines(), 1):
+        s = raw.strip()
+        if not s or s.startswith(";") or s.startswith("#"):
+            continue
+        if not s.startswith("custom_proxy_group="):
+            continue
+        parts = s[len("custom_proxy_group=") :].split("`")
+        if len(parts) < 3:
+            continue
+        name = parts[0].strip()
+        gtype = parts[1].strip()
+        tail = list(parts[2:])
+
+        test_url: str | None = None
+        interval: int | None = None
+        timeout: int | None = None
+        if gtype in _TIMED_GROUP_TYPES and len(tail) >= 2:
+            m_int = _INTERVAL_SPEC_RE.match(tail[-1].strip())
+            if m_int and (
+                tail[-2].strip().startswith("http://")
+                or tail[-2].strip().startswith("https://")
+            ):
+                interval = int(m_int.group(1))
+                timeout = int(m_int.group(2)) if m_int.group(2) else None
+                test_url = tail[-2].strip()
+                tail = tail[:-2]
+
+        members = tuple(tok.strip() for tok in tail if tok.strip())
+        specs.append(
+            CustomProxyGroupSpec(
+                name=name,
+                group_type=gtype,
+                members=members,
+                test_url=test_url,
+                interval=interval,
+                timeout=timeout,
+                line=lineno,
+            )
+        )
+    return specs
+
+
+def validate_custom_proxy_groups(
+    rendered_tower_text: str,
+    *,
+    source_file: str = "subconverter/tower-main.ini.tmpl",
+) -> list[Diagnostic]:
+    """校验全部 custom_proxy_group=：禁内核保留字、禁重名、禁悬空引用、禁直接或间接自引用环路（F-05）。"""
+    specs = parse_custom_proxy_groups(rendered_tower_text)
+    diags: list[Diagnostic] = []
+
+    defined_by_norm: dict[str, CustomProxyGroupSpec] = {}
+    defined_names: set[str] = set()
+    for spec in specs:
+        if spec.name.upper() in RESERVED_POLICY_NAMES:
+            diags.append(
+                _err(
+                    source_file,
+                    f"custom_proxy_group 定义了内核保留字策略组名 {spec.name!r}",
+                    line=spec.line,
+                )
+            )
+        norm = spec.name.casefold()
+        if norm in defined_by_norm:
+            prev = defined_by_norm[norm]
+            diags.append(
+                _err(
+                    source_file,
+                    f"custom_proxy_group 策略组名 {spec.name!r} 与第 {prev.line} 行重复定义",
+                    line=spec.line,
+                )
+            )
+        else:
+            defined_by_norm[norm] = spec
+            defined_names.add(spec.name)
+
+    # 构建策略组引用有向图并检查悬空引用
+    graph: dict[str, list[str]] = {spec.name: [] for spec in specs}
+    line_by_name: dict[str, int] = {spec.name: spec.line for spec in specs}
+
+    for spec in specs:
+        for member in spec.members:
+            if not member.startswith("[]"):
+                continue
+            target = member[2:].strip()
+            if target.upper() in BUILTIN_GROUP_TARGETS:
+                continue
+            if target not in defined_names:
+                diags.append(
+                    _err(
+                        source_file,
+                        f"策略组 {spec.name!r} 引用了未定义的下游策略组 {target!r}",
+                        line=spec.line,
+                    )
+                )
+                continue
+            graph[spec.name].append(target)
+
+    # 三色 DFS 检出全部直接与间接自引用环路（0=未访问, 1=访问中, 2=已完成）
+    state: dict[str, int] = {}
+    reported_cycles: set[tuple[str, ...]] = set()
+
+    def _dfs(node: str, path: list[str]) -> None:
+        state[node] = 1
+        for nxt in graph.get(node, ()):
+            if state.get(nxt, 0) == 1:
+                idx = path.index(nxt)
+                cycle = path[idx:] + [nxt]
+                canonical = tuple(sorted(set(cycle)))
+                if canonical not in reported_cycles:
+                    reported_cycles.add(canonical)
+                    diags.append(
+                        _err(
+                            source_file,
+                            f"策略组存在自引用环路: {' -> '.join(cycle)}",
+                            line=line_by_name.get(nxt, 1),
+                        )
+                    )
+            elif state.get(nxt, 0) == 0:
+                _dfs(nxt, path + [nxt])
+        state[node] = 2
+
+    for spec in specs:
+        if state.get(spec.name, 0) == 0:
+            _dfs(spec.name, [spec.name])
+
+    return diags
+
+
+def expand_custom_proxy_groups_to_mihomo(
+    rendered_tower_text: str,
+    node_names: list[str],
+) -> list[dict[str, Any]]:
+    """按 Subconverter 语义将全部 custom_proxy_group= 展开为 Mihomo proxy-groups 列表（供纯机场缺节点冒烟校验）。"""
+    specs = parse_custom_proxy_groups(rendered_tower_text)
+    groups: list[dict[str, Any]] = []
+
+    for spec in specs:
+        proxies: list[str] = []
+        seen: set[str] = set()
+        for member in spec.members:
+            if member.startswith("[]"):
+                target = member[2:].strip()
+                if target and target not in seen:
+                    seen.add(target)
+                    proxies.append(target)
+            else:
+                pat = re.compile(member)
+                for node in node_names:
+                    if pat.search(node) is not None and node not in seen:
+                        seen.add(node)
+                        proxies.append(node)
+
+        entry: dict[str, Any] = {
+            "name": spec.name,
+            "type": spec.group_type,
+            "proxies": proxies,
+        }
+        if spec.group_type in _TIMED_GROUP_TYPES:
+            entry["url"] = spec.test_url or "http://www.gstatic.com/generate_204"
+            entry["interval"] = spec.interval or 300
+            if spec.timeout is not None:
+                entry["timeout"] = spec.timeout * 1000
+        groups.append(entry)
+
+    return groups
+
 

@@ -42,11 +42,14 @@ from ir import (  # noqa: E402
 from profile import (  # noqa: E402
     DEFAULT_PROFILE_FILE,
     ProfileConfig,
+    expand_custom_proxy_groups_to_mihomo,
     load_profile,
+    validate_custom_proxy_groups,
 )
 from upstream_plan import (  # noqa: E402
     DERIVED_DIRECT_DNS_FILENAME,
     STATIC_RULESET_FILENAMES,
+    expected_bundled_ruleset_paths,
     plan_upstream_buckets,
     resolve_bucket_url,
     rewrite_tower_upstreams,
@@ -754,6 +757,9 @@ def compile_pipeline(
     )
     tower_inline_ir: list[RuleIR] = []
     if rendered_tower_base:
+        all_diags.extend(
+            validate_custom_proxy_groups(rendered_tower_base, source_file=rel_tmpl)
+        )
         tower_inline_ir, tower_parse_diags = parse_tower_ini_text_inline_ir(
             rendered_tower_base,
             source_label=rel_tmpl,
@@ -2149,69 +2155,38 @@ def finalize_manifest(
     )
 
 
-_MIHOMO_BUILTIN_POLICIES: frozenset[str] = frozenset(
-    {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
-)
-
-
 def render_mihomo_smoke_config(profile: ProfileConfig) -> str:
-    """按当前生效的 ProfileConfig 动态渲染 Mihomo 真内核语法冒烟配置（兼容任意自定义/特殊字符/Fork 策略名）。"""
+    """按当前生效的 ProfileConfig 无特判动态渲染 Mihomo 真内核语法冒烟配置（F-05：不再掩盖保留字或重名冲突）。"""
     apns_p = profile.policy("apns")
     proxy_p = profile.policy("proxy")
     direct_p = profile.policy("direct")
     final_p = profile.policy("final")
 
-    proxy_groups: list[dict[str, Any]] = []
-    seen_groups: set[str] = set()
-
-    if apns_p not in _MIHOMO_BUILTIN_POLICIES and apns_p not in seen_groups:
-        seen_groups.add(apns_p)
-        proxy_groups.append(
-            {
-                "name": apns_p,
-                "type": "fallback",
-                "proxies": ["dummy-apns-node"],
-                "url": "http://www.gstatic.com/generate_204",
-                "interval": 600,
-                "timeout": 5000,
-            }
-        )
-
-    if proxy_p not in _MIHOMO_BUILTIN_POLICIES and proxy_p not in seen_groups:
-        seen_groups.add(proxy_p)
-        proxy_groups.append(
-            {
-                "name": proxy_p,
-                "type": "select",
-                "proxies": ["dummy-apns-node", "DIRECT"],
-            }
-        )
-
-    proxy_ref = proxy_p if (proxy_p in seen_groups or proxy_p in _MIHOMO_BUILTIN_POLICIES) else "DIRECT"
-
-    if direct_p not in _MIHOMO_BUILTIN_POLICIES and direct_p not in seen_groups:
-        seen_groups.add(direct_p)
-        cands = ["DIRECT"] + ([proxy_ref] if proxy_ref != "DIRECT" else ["dummy-apns-node"])
-        proxy_groups.append(
-            {
-                "name": direct_p,
-                "type": "select",
-                "proxies": cands,
-            }
-        )
-
-    direct_ref = direct_p if (direct_p in seen_groups or direct_p in _MIHOMO_BUILTIN_POLICIES) else "DIRECT"
-
-    if final_p not in _MIHOMO_BUILTIN_POLICIES and final_p not in seen_groups:
-        seen_groups.add(final_p)
-        cands = dedup([proxy_ref, direct_ref, "dummy-apns-node"])
-        proxy_groups.append(
-            {
-                "name": final_p,
-                "type": "select",
-                "proxies": cands,
-            }
-        )
+    proxy_groups: list[dict[str, Any]] = [
+        {
+            "name": apns_p,
+            "type": "fallback",
+            "proxies": ["dummy-apns-node"],
+            "url": "http://www.gstatic.com/generate_204",
+            "interval": 600,
+            "timeout": 5000,
+        },
+        {
+            "name": proxy_p,
+            "type": "select",
+            "proxies": ["dummy-apns-node", "DIRECT"],
+        },
+        {
+            "name": direct_p,
+            "type": "select",
+            "proxies": ["DIRECT", proxy_p],
+        },
+        {
+            "name": final_p,
+            "type": "select",
+            "proxies": [proxy_p, direct_p, "dummy-apns-node"],
+        },
+    ]
 
     doc: dict[str, Any] = {
         "mixed-port": 7890,
@@ -2272,7 +2247,7 @@ def render_mihomo_smoke_config(profile: ProfileConfig) -> str:
             f"RULE-SET,apns-domain-mrs,{apns_p}",
             f"RULE-SET,apns-ipcidr-mrs,{apns_p},no-resolve",
             f"AND,((IP-CIDR,17.0.0.0/8,no-resolve),(DST-PORT,5223)),{apns_p}",
-            f"RULE-SET,private-relay-domain-mrs,{proxy_ref}",
+            f"RULE-SET,private-relay-domain-mrs,{proxy_p}",
             f"RULE-SET,security-direct-domain-mrs,{direct_p}",
             f"RULE-SET,security-direct-ipcidr-mrs,{direct_p},no-resolve",
             f"DOMAIN-SUFFIX,openai.com,{proxy_p}",
@@ -2282,9 +2257,227 @@ def render_mihomo_smoke_config(profile: ProfileConfig) -> str:
     }
 
     header = (
-        "# 极简 Mihomo 真内核语法冒烟配置（由 ProfileConfig 动态渲染，供 mihomo -d <home> -t -f 校验）\n"
+        "# 极简 Mihomo 真内核语法冒烟配置（由 ProfileConfig 无特判动态渲染，供 mihomo -d <home> -t -f 校验）\n"
     )
     return header + yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
+
+
+def render_mihomo_airport_smoke_config(
+    profile: ProfileConfig,
+    *,
+    node_names: list[str] | None = None,
+    tmpl_path: Path = TOWER_TMPL_FILE,
+    root: Path = ROOT,
+) -> str:
+    """F-10: 将全部 32 个 custom_proxy_group= 展开到最小纯机场单节点订阅，供 Mihomo 真内核验证零空组与无环兜底。"""
+    nodes = list(node_names) if node_names is not None else ["Airport-Generic-01"]
+    rendered_base, tmpl_diags = render_tower_template(
+        profile, tmpl_path=tmpl_path, root=root
+    )
+    if tmpl_diags:
+        raise RuntimeError(
+            f"渲染塔台模板失败: {'; '.join(d.message for d in tmpl_diags)}"
+        )
+    group_diags = validate_custom_proxy_groups(rendered_base)
+    if group_diags:
+        raise RuntimeError(
+            f"策略组拓扑校验失败: {'; '.join(d.message for d in group_diags)}"
+        )
+
+    proxy_groups = expand_custom_proxy_groups_to_mihomo(rendered_base, nodes)
+    empty_groups = [g["name"] for g in proxy_groups if not g.get("proxies")]
+    if empty_groups:
+        raise RuntimeError(
+            f"纯机场最小节点展开检出空策略组: {', '.join(empty_groups)}"
+        )
+
+    proxies = [
+        {
+            "name": name,
+            "type": "socks5",
+            "server": "127.0.0.1",
+            "port": 1080 + idx,
+            "udp": True,
+        }
+        for idx, name in enumerate(nodes)
+    ]
+
+    apns_p = profile.policy("apns")
+    proxy_p = profile.policy("proxy")
+    direct_p = profile.policy("direct")
+    final_p = profile.policy("final")
+    ai_p = profile.policy("ai")
+    finance_p = profile.policy("finance")
+
+    doc: dict[str, Any] = {
+        "mixed-port": 7890,
+        "allow-lan": False,
+        "mode": "rule",
+        "ipv6": True,
+        "log-level": "warning",
+        "proxies": proxies,
+        "proxy-groups": proxy_groups,
+        "rule-providers": {
+            "apns-pure": {
+                "type": "file",
+                "behavior": "classical",
+                "format": "text",
+                "path": "./rules/apns.list",
+            },
+            "private-relay-domain-mrs": {
+                "type": "file",
+                "behavior": "domain",
+                "format": "mrs",
+                "path": "./mrs/private-relay-domain.mrs",
+            },
+        },
+        "rules": [
+            f"RULE-SET,apns-pure,{apns_p}",
+            f"RULE-SET,private-relay-domain-mrs,{profile.policy('region_us')}",
+            f"DOMAIN-SUFFIX,openai.com,{ai_p}",
+            f"DOMAIN-SUFFIX,paypal.com,{finance_p}",
+            f"DOMAIN-SUFFIX,icbc.com.cn,{direct_p}",
+            f"DOMAIN-SUFFIX,google.com,{proxy_p}",
+            f"MATCH,{final_p}",
+        ],
+    }
+
+    header = (
+        "# F-10 纯机场缺地区/无自建最小节点全 32 组真内核冒烟配置（供 mihomo -d <home> -t -f 校验）\n"
+    )
+    return header + yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
+
+
+def verify_dist_directory(
+    dist_dir: Path,
+    *,
+    profile: ProfileConfig,
+    expected_sha: str | None = None,
+    expect_bundled_upstreams: bool = False,
+    expect_mrs: bool = True,
+    root: Path = ROOT,
+) -> list[str]:
+    """F-12: 基于 SSOT 元数据动态校验 dist/ 全部 YAML、INI、manifest.json 完整性（零手写魔法数字）。"""
+    errors: list[str] = []
+    if not dist_dir.is_dir():
+        return [f"dist 目录不存在: {dist_dir}"]
+
+    # 1. 动态扫描并解析仓库真源/测试 YAML 与 dist/ 内全部 YAML/stoverride
+    yaml_targets: list[Path] = [
+        root / "profile.yaml",
+        *sorted((root / "source").glob("*.yaml")),
+        *sorted((root / "tests").rglob("*.yaml")),
+        *sorted(dist_dir.rglob("*.yaml")),
+        *sorted(dist_dir.rglob("*.yml")),
+        *sorted(dist_dir.rglob("*.stoverride")),
+    ]
+    seen_yaml: set[Path] = set()
+    for yf in yaml_targets:
+        if not yf.is_file() or yf in seen_yaml:
+            continue
+        seen_yaml.add(yf)
+        try:
+            with yf.open("r", encoding="utf-8") as fh:
+                yaml.safe_load(fh)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"YAML 解析失败 {yf}: {exc}")
+
+    # 2. 基于 SSOT 推导完整期望产物集合并与 manifest.json 做精确集合比对
+    manifest_path = dist_dir / "manifest.json"
+    if not manifest_path.is_file():
+        errors.append(f"缺少 manifest.json: {manifest_path}")
+        return errors
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if expected_sha and manifest.get("source_commit") != expected_sha:
+        errors.append(
+            f"manifest.source_commit 不一致: {manifest.get('source_commit')} != {expected_sha}"
+        )
+
+    meta = collect_artifact_metadata(profile, root=root)
+    expected_paths: set[str] = set()
+    for core in meta["core_artifacts"]:
+        expected_paths.add(core["path"])
+    for client in meta["client_artifacts"]:
+        for f_spec in client["files"]:
+            expected_paths.add(f_spec["path"])
+    if expect_mrs:
+        for mrs in meta["mrs_artifacts"]:
+            expected_paths.add(mrs["path"])
+
+    expected_bundled: set[str] = set()
+    if expect_bundled_upstreams:
+        tmpl_text = (root / "subconverter" / "tower-main.ini.tmpl").read_text(
+            encoding="utf-8"
+        )
+        expected_bundled = expected_bundled_ruleset_paths(
+            tmpl_text, profile.upstream.ruleset_dir
+        )
+        expected_paths.update(expected_bundled)
+
+    artifacts = manifest.get("artifacts", [])
+    actual_paths = {a["path"] for a in artifacts}
+    if any(p.startswith(".") or "/." in p for p in actual_paths):
+        errors.append("manifest.json 包含隐藏文件路径")
+
+    missing = sorted(expected_paths - actual_paths)
+    extra = sorted(actual_paths - expected_paths)
+    if missing:
+        errors.append(f"manifest.json 缺少预期产物: {missing}")
+    if extra:
+        errors.append(f"manifest.json 包含未预期产物: {extra}")
+
+    for item in artifacts:
+        rel_p = item["path"]
+        disk_f = dist_dir / rel_p
+        if not disk_f.is_file():
+            errors.append(f"manifest 记录的产物文件缺失: {rel_p}")
+            continue
+        actual_size = disk_f.stat().st_size
+        if actual_size <= 0 or actual_size != item.get("bytes"):
+            errors.append(
+                f"产物字节数异常 {rel_p}: disk={actual_size}, manifest={item.get('bytes')}"
+            )
+        actual_sha = _file_sha256(disk_f)
+        if actual_sha != item.get("sha256"):
+            errors.append(f"产物 SHA-256 与 manifest 不一致: {rel_p}")
+        if item.get("category") == "bundled_ruleset" and item.get("rule_count", 0) <= 0:
+            errors.append(f"聚合规则桶 rule_count 异常: {rel_p}")
+
+    if expect_bundled_upstreams:
+        bundled_actual = {
+            a["path"] for a in artifacts if a.get("category") == "bundled_ruleset"
+        }
+        if bundled_actual != expected_bundled:
+            errors.append(
+                f"bundled_ruleset 集合不一致: expected={sorted(expected_bundled)}, "
+                f"actual={sorted(bundled_actual)}"
+            )
+
+    # 3. 校验 dist/subconverter/tower-main.ini 同步锚点及关键安全不变量
+    ini_path = dist_dir / "subconverter" / "tower-main.ini"
+    if ini_path.is_file():
+        ini_txt = ini_path.read_text(encoding="utf-8")
+        for marker in (
+            APNS_START_MARKER,
+            APNS_END_MARKER,
+            TOWER_START_MARKER,
+            TOWER_END_MARKER,
+        ):
+            if marker not in ini_txt:
+                errors.append(f"dist/subconverter/tower-main.ini 缺少同步锚点: {marker}")
+
+    egern_base = dist_dir / "modules" / "egern" / "security-base.yaml"
+    if egern_base.is_file() and "ruleset.skk.moe" in egern_base.read_text(encoding="utf-8"):
+        errors.append("dist/modules/egern/security-base.yaml 残留第三方 ruleset.skk.moe 硬编码")
+
+    desktop_js = dist_dir / "modules" / "mihomo" / "desktop-override.js"
+    if desktop_js.is_file():
+        js_txt = desktop_js.read_text(encoding="utf-8")
+        if "mask.icloud.com" in js_txt or "gspe1-ssl.ls.apple.com" in js_txt:
+            errors.append("dist/modules/mihomo/desktop-override.js 不得注入 private-relay 规则")
+
+    return errors
 
 
 def format_diagnostic(diag: Diagnostic, *, github_actions: bool) -> str:
@@ -2360,7 +2553,29 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--emit-mihomo-smoke",
         type=Path,
         default=None,
-        help="按当前 --profile 动态渲染 Mihomo 真内核冒烟配置 YAML 到指定路径",
+        help="按当前 --profile 无特判动态渲染 Mihomo 真内核冒烟配置 YAML 到指定路径",
+    )
+    parser.add_argument(
+        "--emit-airport-smoke",
+        type=Path,
+        default=None,
+        help="按当前 --profile 展开全部 32 组到纯机场单节点最小订阅配置，供 Mihomo 真内核校验（F-10）",
+    )
+    parser.add_argument(
+        "--verify-dist",
+        type=Path,
+        default=None,
+        help="基于 SSOT 元数据动态校验指定 dist 目录的 YAML、INI 与 manifest.json 完整性（F-12）",
+    )
+    parser.add_argument(
+        "--expect-bundled-upstreams",
+        action="store_true",
+        help="配合 --verify-dist 使用：要求 manifest.json 同时包含全部预聚合与同源派生规则桶",
+    )
+    parser.add_argument(
+        "--expect-commit",
+        default=None,
+        help="配合 --verify-dist 使用：校验 manifest.json 的 source_commit 与指定 Git SHA 一致",
     )
     return parser.parse_args(argv)
 
@@ -2394,6 +2609,59 @@ def main(argv: list[str] | None = None) -> int:
             render_mihomo_smoke_config(prof), encoding="utf-8", newline="\n"
         )
         print(f"Mihomo smoke config: {out_smoke}")
+        return 0
+
+    if args.emit_airport_smoke is not None:
+        prof, p_diags = load_profile(args.profile, root=ROOT, raise_on_error=False)
+        if prof is None:
+            for d in p_diags:
+                print(format_diagnostic(d, github_actions=gh_actions), file=sys.stderr)
+            return 1
+        out_air = (
+            args.emit_airport_smoke
+            if args.emit_airport_smoke.is_absolute()
+            else ROOT / args.emit_airport_smoke
+        )
+        out_air.parent.mkdir(parents=True, exist_ok=True)
+        out_air.write_text(
+            render_mihomo_airport_smoke_config(prof), encoding="utf-8", newline="\n"
+        )
+        print(f"Mihomo 32-group pure-airport smoke config: {out_air}")
+        return 0
+
+    if args.verify_dist is not None:
+        prof, p_diags = load_profile(args.profile, root=ROOT, raise_on_error=False)
+        if prof is None:
+            for d in p_diags:
+                print(format_diagnostic(d, github_actions=gh_actions), file=sys.stderr)
+            return 1
+        dist_target = (
+            args.verify_dist
+            if args.verify_dist.is_absolute()
+            else ROOT / args.verify_dist
+        )
+        v_errors = verify_dist_directory(
+            dist_target,
+            profile=prof,
+            expected_sha=args.expect_commit,
+            expect_bundled_upstreams=args.expect_bundled_upstreams,
+            expect_mrs=True,
+            root=ROOT,
+        )
+        if v_errors:
+            for err in v_errors:
+                print(f"ERROR: {err}", file=sys.stderr)
+                if gh_actions:
+                    print(f"::error title=DIST_VERIFY_FAIL::{err}", file=sys.stderr)
+            return 1
+        doc = json.loads((dist_target / "manifest.json").read_text(encoding="utf-8"))
+        arts = doc["artifacts"]
+        bundled_cnt = sum(1 for a in arts if a.get("category") == "bundled_ruleset")
+        mrs_cnt = sum(1 for a in arts if a.get("category") == "mrs")
+        print(
+            f"Dist verify PASSED: {len(arts)} artifacts "
+            f"(bundled_rulesets={bundled_cnt}, mrs={mrs_cnt}, profile={prof.repo.slug})"
+        )
         return 0
 
     result = compile_pipeline(profile_path=args.profile)

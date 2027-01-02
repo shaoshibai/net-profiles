@@ -216,52 +216,24 @@ jobs:
           '
           /tmp/mihomo -d /tmp/mihomo-home -t -f /tmp/mihomo-merged-smoke.yaml
 
+          # 3. 无特判校验 Fork 配置（tests/fixtures/fork_profile.yaml）真内核加载（F-05）
+          python3 scripts/build_modules.py \
+            --profile tests/fixtures/fork_profile.yaml \
+            --emit-mihomo-smoke /tmp/mihomo-fork-smoke.yaml
+          /tmp/mihomo -d /tmp/mihomo-home -t -f /tmp/mihomo-fork-smoke.yaml
+
+          # 4. 纯机场最小单节点全 32 组兜底拓扑真内核加载（F-10）
+          python3 scripts/build_modules.py \
+            --profile profile.yaml \
+            --emit-airport-smoke /tmp/mihomo-airport-smoke.yaml
+          /tmp/mihomo -d /tmp/mihomo-home -t -f /tmp/mihomo-airport-smoke.yaml
+
       - name: Validate dist YAML, INI, manifest.json and Desktop JS override
         run: |
-          python3 -c "
-          import json, yaml
-          from pathlib import Path
-
-          for f in [
-              'profile.yaml',
-              'source/private-relay.yaml',
-              'tests/fixtures/fork_profile.yaml',
-              'dist/modules/egern/security-base.yaml',
-              'dist/modules/egern/apns-guard.yaml',
-              'dist/modules/egern/private-relay-guard.yaml',
-              'dist/modules/mihomo/security-override.yaml',
-              'dist/modules/mihomo/apns-guard.yaml',
-              'dist/modules/stash/security-base.stoverride',
-              'dist/modules/stash/apns-guard.stoverride',
-              'dist/modules/stash/private-relay-guard.stoverride',
-              'tests/upstream_stubs.yaml',
-              'tests/routing_cases.yaml',
-              'tests/mihomo_smoke_config.yaml',
-              '/tmp/mihomo-smoke.yaml',
-          ]:
-              with open(f, 'r', encoding='utf-8') as fh:
-                  yaml.safe_load(fh)
-              print('YAML valid:', f)
-
-          manifest = json.loads(Path('dist/manifest.json').read_text(encoding='utf-8'))
-          paths = {a['path'] for a in manifest['artifacts']}
-          assert 'mrs/apns-domain.mrs' in paths and 'mrs/apns-ipcidr.mrs' in paths
-          assert 'mrs/security-direct-domain.mrs' in paths and 'mrs/security-direct-ipcidr.mrs' in paths
-          assert 'mrs/private-relay-domain.mrs' in paths
-          assert 'rulesets/private-relay.list' in paths
-          assert not any('.mrs-src' in p for p in paths)
-          print('Manifest valid:', len(paths), 'artifacts')
-
-          ini = Path('dist/subconverter/tower-main.ini').read_text(encoding='utf-8')
-          for marker in [
-              '; >>> AUTO-SYNC:APNS:START <<<',
-              '; >>> AUTO-SYNC:APNS:END <<<',
-              '; >>> AUTO-SYNC:BANK-AND-CARRIER:START <<<',
-              '; >>> AUTO-SYNC:BANK-AND-CARRIER:END <<<',
-          ]:
-              assert marker in ini, f'Missing marker: {marker}'
-          print('Tower INI valid: dist/subconverter/tower-main.ini')
-          "
+          set -euo pipefail
+          python3 scripts/build_modules.py \
+            --profile profile.yaml \
+            --verify-dist dist
           APNS_POLICY=$(python3 -c 'import yaml; print(yaml.safe_load(open("profile.yaml", encoding="utf-8"))["policies"]["apns"])')
           APNS_POLICY="${APNS_POLICY}" node -e '
             const fs = require("fs");
@@ -295,7 +267,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # 严格串行发布锁：仅 main 分支 push 且在 gate-and-build 完成后，显式检出 ${{ github.sha }}，经 20 源熔断聚合与 288 组等效校验后原子发布 release 分支与日期 Tag
+  # 严格串行发布锁：仅 main 分支 push 且在 gate-and-build 完成后，显式检出 ${{ github.sha }}，经全量上游熔断聚合与全量路由等效校验后原子发布 release 分支与日期 Tag
   publish-release:
     name: Publish Clean dist/ (with Bundled Upstreams) to release Branch & Tag
     runs-on: ubuntu-latest
@@ -356,7 +328,7 @@ jobs:
             --dist-dir /tmp/release-dist \
             --markdown-summary /tmp/bundle-report.md
 
-          # 双路 288 组路由等效性校验：真实上游在线快照 + 真实预聚合产物必须 100% PASS
+          # 双路全量路由等效性校验：真实上游在线快照 + 真实预聚合产物必须 100% PASS
           python3 scripts/test_routing.py \
             --profile profile.yaml \
             --cases tests/routing_cases.yaml \
@@ -371,38 +343,11 @@ jobs:
 
           rm -rf /tmp/release-dist/.mrs-src /tmp/release-dist/.bundle-meta.json
 
-          python3 -c '
-          import json, os, sys
-          from pathlib import Path
-          sys.path.insert(0, "scripts")
-          from upstream_plan import expected_bundled_ruleset_paths, plan_upstream_buckets
-
-          tmpl_text = Path("subconverter/tower-main.ini.tmpl").read_text(encoding="utf-8")
-          expected_buckets = plan_upstream_buckets(tmpl_text)
-          expected_paths = expected_bundled_ruleset_paths(tmpl_text, "rulesets")
-
-          doc = json.loads(Path("/tmp/release-dist/manifest.json").read_text(encoding="utf-8"))
-          actual_sha = doc["source_commit"]
-          expected_sha = os.environ["EXPECTED_SHA"]
-          assert actual_sha == expected_sha, (
-              f"source_commit mismatch: {actual_sha} != {expected_sha}"
-          )
-          arts = doc["artifacts"]
-          paths = {a["path"] for a in arts}
-          bundled = [a for a in arts if a.get("category") == "bundled_ruleset"]
-          mrs_entries = [a for a in arts if a.get("category") == "mrs"]
-          bundled_paths = {a["path"] for a in bundled}
-          assert len(expected_buckets) > 0
-          assert len(bundled) == len(expected_paths) and bundled_paths == expected_paths, (
-              f"bundled ruleset mismatch: expected {len(expected_paths)} ({sorted(expected_paths)}), "
-              f"got {len(bundled)} ({sorted(bundled_paths)})"
-          )
-          assert "rulesets/private-relay.list" in paths
-          assert "mrs/private-relay-domain.mrs" in paths
-          assert all(a.get("rule_count", 0) > 0 and a.get("bytes", 0) > 0 for a in bundled)
-          assert not any(p.startswith(".") or "/." in p for p in paths)
-          print(f"Release manifest verified: {len(arts)} artifacts ({len(bundled)} bundled rulesets + {len(mrs_entries)} mrs)")
-          '
+          python3 scripts/build_modules.py \
+            --profile profile.yaml \
+            --verify-dist /tmp/release-dist \
+            --expect-bundled-upstreams \
+            --expect-commit "${EXPECTED_SHA}"
 
       - name: Append upstream bundle summary to Step Summary
         if: always()
@@ -464,7 +409,7 @@ jobs:
           echo "Published release branch & tag: ${TAG} (source=${SHORT_SHA})" >> "${GITHUB_STEP_SUMMARY}"
 
   # 定时/手动上游巡检与规则桶保鲜：仅 main 分支运行（独立于 gate-and-build，避免无代码变更时二次下载 Mihomo）；
-  # 全量上游三层熔断 + 288 组在线/聚合等效校验通过后自动关闭已恢复的告警 Issue，仅在 rulesets/*.list 哈希变化时原子刷新 release 分支（严禁创建 Git Tag）
+  # 全量上游三层熔断 + 全量在线/聚合路由等效校验通过后自动关闭已恢复的告警 Issue，仅在 rulesets/*.list 哈希变化时原子刷新 release 分支（严禁创建 Git Tag）
   refresh-release-upstreams:
     name: Scheduled / Manual Upstream Drift Watch & Refresh release Branch
     runs-on: ubuntu-latest
@@ -497,7 +442,7 @@ jobs:
           gunzip -f /tmp/mihomo.gz
           chmod +x /tmp/mihomo
 
-      - name: Build dist/, bundle upstreams & verify 288-case equivalence
+      - name: Build dist/, bundle upstreams & verify routing equivalence
         id: refresh
         run: |
           set +e
@@ -543,30 +488,10 @@ jobs:
 
           rm -rf /tmp/release-dist/.mrs-src /tmp/release-dist/.bundle-meta.json
 
-          python3 -c '
-          import json, sys
-          from pathlib import Path
-          sys.path.insert(0, "scripts")
-          from upstream_plan import expected_bundled_ruleset_paths, plan_upstream_buckets
-
-          tmpl_text = Path("subconverter/tower-main.ini.tmpl").read_text(encoding="utf-8")
-          expected_buckets = plan_upstream_buckets(tmpl_text)
-          expected_paths = expected_bundled_ruleset_paths(tmpl_text, "rulesets")
-          doc = json.loads(Path("/tmp/release-dist/manifest.json").read_text(encoding="utf-8"))
-          arts = doc["artifacts"]
-          paths = {a["path"] for a in arts}
-          bundled = [a for a in arts if a.get("category") == "bundled_ruleset"]
-          bundled_paths = {a["path"] for a in bundled}
-          assert len(expected_buckets) > 0
-          assert len(bundled) == len(expected_paths) and bundled_paths == expected_paths, (
-              f"bundled ruleset mismatch: expected {len(expected_paths)}, got {len(bundled)}"
-          )
-          assert "rulesets/private-relay.list" in paths
-          assert "mrs/private-relay-domain.mrs" in paths
-          assert all(a.get("rule_count", 0) > 0 and a.get("bytes", 0) > 0 for a in bundled)
-          assert not any(p.startswith(".") or "/." in p for p in paths)
-          print(f"Refresh manifest verified: {len(arts)} artifacts ({len(bundled)} bundled rulesets)")
-          '
+          python3 scripts/build_modules.py \
+            --profile profile.yaml \
+            --verify-dist /tmp/release-dist \
+            --expect-bundled-upstreams
           MANIFEST_EC=$?
           echo "bundle_ec=${MANIFEST_EC}" >> "${GITHUB_OUTPUT}"
           if [ "${MANIFEST_EC}" -ne 0 ]; then
@@ -674,7 +599,7 @@ jobs:
             exit 1
           else
             if [ "${ISSUES_AVAILABLE}" = "true" ] && [ -n "${OPEN_ISSUE}" ]; then
-              printf '✅ 上游 20 源熔断巡检与 288 组在线分流等效回归均已恢复正常，自动关闭本告警。\n\nRun: %s\n' "${RUN_URL}" > /tmp/recovery_body.md
+              printf '✅ 上游全源熔断巡检与全量在线分流等效回归均已恢复正常，自动关闭本告警。\n\nRun: %s\n' "${RUN_URL}" > /tmp/recovery_body.md
               gh issue comment "${OPEN_ISSUE}" --body-file /tmp/recovery_body.md || true
               gh issue close "${OPEN_ISSUE}" --reason completed || true
               echo "Closed recovered alert issue #${OPEN_ISSUE}"

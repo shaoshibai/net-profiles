@@ -10,7 +10,7 @@ repo:
 
 policies:
   # 19 core routing groups referenced by ruleset=
-  direct: "DIRECT"
+  direct: "GLOBAL_DIRECT"
   proxy: "PROXY"
   apns: "APNS"
   ai: "AI"
@@ -28,7 +28,7 @@ policies:
   microsoft: "MICROSOFT"
   telegram: "TELEGRAM"
   speedtest: "SPEEDTEST"
-  final: "FINAL"
+  final: "CATCH_ALL"
   # 13 underlying selector / carrier / regional groups referenced by custom_proxy_group=
   private_node: "PRIVATE_NODE"
   fallback: "FALLBACK"

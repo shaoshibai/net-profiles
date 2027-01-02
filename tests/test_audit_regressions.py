@@ -796,9 +796,13 @@ class Batch3And4ProfileInjectionAndCIPipelineTests(unittest.TestCase):
             assert fork_profile is not None
             fork_smoke_doc = yaml.safe_load(render_mihomo_smoke_config(fork_profile))
             fork_group_names = {g["name"] for g in fork_smoke_doc["proxy-groups"]}
-            # BUILT-IN DIRECT 绝不能被重复定义为 proxy-group 名称
+            # F-05：移除内置保留字特判后，fork_profile 全 4 组完整输出且不含内核保留字
+            self.assertEqual(len(fork_smoke_doc["proxy-groups"]), 4)
             self.assertNotIn("DIRECT", fork_group_names)
-            self.assertIn("APNS", fork_group_names)
+            self.assertNotIn("FINAL", fork_group_names)
+            self.assertEqual(
+                fork_group_names, {"APNS", "PROXY", "GLOBAL_DIRECT", "CATCH_ALL"}
+            )
 
             # 4. Fork 扫描：当默认 profile 的 repo.name 为 "rules" 时，扫描 fork 产物必须 0 误报通过
             fork_dist = tmp_path / "fork-dist"
@@ -1670,20 +1674,30 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
             "${{ github.ref != 'refs/heads/main' }}",
         )
 
-        # 严禁硬编码桶数 == 16，改由 upstream_plan.plan_upstream_buckets 动态校验并前移至 PR 门禁
+        # 严禁硬编码桶数 == 16、废弃静态夹具或过时魔法数字，统一使用 SSOT 动态对账（--verify-dist）
         self.assertNotIn("== 16", build_wf_text)
+        self.assertNotIn("mihomo_smoke_config.yaml", build_wf_text)
+        self.assertNotIn("288 组", build_wf_text)
+        self.assertNotIn("288-case", build_wf_text)
+        self.assertNotIn("20 源", build_wf_text)
         gate_runs = "\n".join(
             s.get("run", "") for s in build_wf["jobs"]["gate-and-build"]["steps"]
         )
         self.assertIn("plan_upstream_buckets", gate_runs)
+        self.assertIn("--verify-dist dist", gate_runs)
+        self.assertIn("--emit-airport-smoke", gate_runs)
+        self.assertIn("--profile tests/fixtures/fork_profile.yaml", gate_runs)
+        self.assertIn("--emit-mihomo-smoke /tmp/mihomo-fork-smoke.yaml", gate_runs)
 
-        # publish-release 接入 bundle_upstreams + --mode bundle + 动态桶校验，仅 main 发布创建日期 Tag
+        # publish-release 接入 bundle_upstreams + --mode bundle + --verify-dist 动态对账，仅 main 发布创建日期 Tag
         pub_runs = "\n".join(
             s.get("run", "") for s in build_wf["jobs"]["publish-release"]["steps"]
         )
         self.assertIn("scripts/bundle_upstreams.py", pub_runs)
         self.assertIn("--mode bundle", pub_runs)
-        self.assertIn("plan_upstream_buckets", pub_runs)
+        self.assertIn("--verify-dist /tmp/release-dist", pub_runs)
+        self.assertIn("--expect-bundled-upstreams", pub_runs)
+        self.assertIn("--expect-commit", pub_runs)
         self.assertIn("git tag -a", pub_runs)
 
         # refresh-release-upstreams 独立于 gate-and-build（免重复下载 Mihomo）、严禁打 Tag、支持增量跳过与恢复自动关 Issue、绝不直推 main
@@ -1694,7 +1708,8 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
         self.assertIn("scripts/bundle_upstreams.py", ref_runs)
         self.assertIn("--mode online", ref_runs)
         self.assertIn("--mode bundle", ref_runs)
-        self.assertIn("plan_upstream_buckets", ref_runs)
+        self.assertIn("--verify-dist /tmp/release-dist", ref_runs)
+        self.assertIn("--expect-bundled-upstreams", ref_runs)
         self.assertIn("skipping release branch push", ref_runs)
         self.assertIn("gh issue close", ref_runs)
         self.assertNotIn("git tag", ref_runs)
@@ -1748,9 +1763,10 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
                                 f'{rel_wf} [{job_name} / {step_name}] 内联 python3 -c "..." 语法错误: {exc}'
                             )
 
+        # F-12 将 3 处重复内联 manifest/YAML 脚本收口到 build_modules.py --verify-dist 后，仍保留 5 处精简内联块
         self.assertGreaterEqual(
             checked_blocks,
-            8,
+            5,
             f"工作流内联 python3 -c 扫描数量异常偏低: {checked_blocks}",
         )
 
@@ -2299,6 +2315,363 @@ class PR2bStructuralInvariantsTests(unittest.TestCase):
         ]
         self.assertEqual(len(apns_lines), 7)
         self.assertFalse(any("443" in l for l in apns_lines))
+
+
+class PR3DebtCleanupTests(unittest.TestCase):
+    """PR-3 工程债清账回归测试：F-05 保留字/环路拦截、F-10 纯机场缺节点兜底、F-12 废弃夹具/SSOT 对账与 AGENTS.md。"""
+
+    def test_f05_reserved_keywords_duplicate_policies_and_group_cycles_blocked(
+        self,
+    ) -> None:
+        import json
+        from build_modules import render_mihomo_smoke_config
+        from profile import (
+            RESERVED_POLICY_NAMES,
+            load_profile,
+            validate_custom_proxy_groups,
+        )
+
+        # 1. render_mihomo_smoke_config 源码中不再存在 _MIHOMO_BUILTIN_POLICIES 掩盖特判
+        bm_src = (ROOT / "scripts/build_modules.py").read_text(encoding="utf-8")
+        self.assertNotIn("_MIHOMO_BUILTIN_POLICIES", bm_src)
+
+        base_raw = yaml.safe_load((ROOT / "profile.yaml").read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 2. 每一个内核保留字（含大小写变体）混入 policies 均须触发 E007_PROFILE_INVALID
+            probe_words = sorted(RESERVED_POLICY_NAMES) + ["direct", "final", "reject-drop"]
+            for word in probe_words:
+                mutated = json.loads(json.dumps(base_raw))
+                mutated["policies"]["direct"] = word
+                pfile = tmp_path / f"prof_{word.lower().replace('-', '_')}.yaml"
+                pfile.write_text(
+                    yaml.safe_dump(mutated, allow_unicode=True, sort_keys=False),
+                    encoding="utf-8",
+                )
+                cfg, diags = load_profile(pfile, root=ROOT, raise_on_error=False)
+                self.assertIsNone(cfg, f"保留字 {word!r} 未被 load_profile 阻断")
+                self.assertTrue(
+                    any(d.code == "E007_PROFILE_INVALID" and "保留字" in d.message for d in diags),
+                    f"保留字 {word!r} 缺少 E007_PROFILE_INVALID 保留字告警: {diags}",
+                )
+
+            # 3. 不同策略键复用相同策略组名（不区分大小写）须触发 E007_PROFILE_INVALID
+            dup_raw = json.loads(json.dumps(base_raw))
+            dup_raw["policies"]["youtube"] = "STREAM_SAME"
+            dup_raw["policies"]["netflix"] = "stream_same"
+            dup_file = tmp_path / "prof_dup.yaml"
+            dup_file.write_text(
+                yaml.safe_dump(dup_raw, allow_unicode=True, sort_keys=False),
+                encoding="utf-8",
+            )
+            dup_cfg, dup_diags = load_profile(dup_file, root=ROOT, raise_on_error=False)
+            self.assertIsNone(dup_cfg)
+            self.assertTrue(
+                any(d.code == "E007_PROFILE_INVALID" and "重复" in d.message for d in dup_diags),
+                f"重复策略组名未触发阻断: {dup_diags}",
+            )
+
+        # 4. custom_proxy_group= 直接环路、间接 3 节点环路、悬空引用与保留字组名均须编译期报错
+        direct_loop = "custom_proxy_group=LOOP`select`[]LOOP`[]DIRECT\n"
+        diags_loop = validate_custom_proxy_groups(direct_loop)
+        self.assertTrue(
+            any(d.code == "E007_PROFILE_INVALID" and "自引用环路" in d.message for d in diags_loop),
+            f"直接环路未检出: {diags_loop}",
+        )
+
+        indirect_loop = (
+            "custom_proxy_group=GRP_A`select`[]GRP_B\n"
+            "custom_proxy_group=GRP_B`select`[]GRP_C\n"
+            "custom_proxy_group=GRP_C`select`[]GRP_A\n"
+        )
+        diags_indirect = validate_custom_proxy_groups(indirect_loop)
+        self.assertTrue(
+            any(
+                d.code == "E007_PROFILE_INVALID" and "自引用环路" in d.message
+                for d in diags_indirect
+            ),
+            f"间接三节点环路未检出: {diags_indirect}",
+        )
+
+        dangling = "custom_proxy_group=GRP_A`select`[]MISSING_TARGET\n"
+        diags_dangling = validate_custom_proxy_groups(dangling)
+        self.assertTrue(
+            any(
+                d.code == "E007_PROFILE_INVALID" and "未定义的下游策略组" in d.message
+                for d in diags_dangling
+            ),
+            f"悬空策略组引用未检出: {diags_dangling}",
+        )
+
+        reserved_grp = (
+            "custom_proxy_group=PROXY`select`[]DIRECT\n"
+            "custom_proxy_group=DIRECT`select`[]DIRECT`[]PROXY\n"
+        )
+        diags_res = validate_custom_proxy_groups(reserved_grp)
+        self.assertTrue(
+            any(d.code == "E007_PROFILE_INVALID" and "内核保留字" in d.message for d in diags_res),
+            f"保留字策略组定义未检出: {diags_res}",
+        )
+
+        # 5. 正向：默认 profile 与 fork_profile 无特判均完整输出 4 组且 0 诊断
+        for prof_rel in ("profile.yaml", "tests/fixtures/fork_profile.yaml"):
+            prof, diags = load_profile(ROOT / prof_rel, root=ROOT, raise_on_error=True)
+            assert prof is not None
+            self.assertEqual(diags, [])
+            smoke_doc = yaml.safe_load(render_mihomo_smoke_config(prof))
+            self.assertEqual(len(smoke_doc["proxy-groups"]), 4)
+            names = [g["name"] for g in smoke_doc["proxy-groups"]]
+            self.assertEqual(len(names), len(set(names)))
+            for n in names:
+                self.assertNotIn(n.upper(), RESERVED_POLICY_NAMES)
+
+    def test_f10_pure_airport_and_missing_region_fallbacks_all_32_groups(self) -> None:
+        from build_modules import (
+            render_mihomo_airport_smoke_config,
+            render_tower_template,
+        )
+        from profile import (
+            expand_custom_proxy_groups_to_mihomo,
+            load_profile,
+            parse_custom_proxy_groups,
+            validate_custom_proxy_groups,
+        )
+
+        prof, _ = load_profile(ROOT / "profile.yaml", root=ROOT, raise_on_error=True)
+        assert prof is not None
+        rendered, tmpl_diags = render_tower_template(prof, root=ROOT)
+        self.assertEqual(tmpl_diags, [])
+        self.assertEqual(validate_custom_proxy_groups(rendered), [])
+
+        specs = parse_custom_proxy_groups(rendered)
+        self.assertEqual(len(specs), 32, "32 策略组数量必须严格冻结")
+
+        def resolve_first_leaf(
+            by_name: dict[str, list[str]], start: str
+        ) -> str:
+            cur = start
+            visited: set[str] = set()
+            while cur in by_name:
+                self.assertNotIn(cur, visited, f"策略组默认链出现环路: {cur}")
+                visited.add(cur)
+                members = by_name[cur]
+                self.assertGreater(len(members), 0, f"策略组 {cur!r} 退化为空集合")
+                cur = members[0]
+            return cur
+
+        # 场景 1：完整节点订阅（正常模式行为 100% 不变）
+        full_nodes = [
+            "APNs-Private-01",
+            "US-LA-01",
+            "JP-TYO-01",
+            "HK-01",
+            "TW-TPE-01",
+            "SG-01",
+            "KR-01",
+            "DE-FRA-01",
+        ]
+        full_groups = expand_custom_proxy_groups_to_mihomo(rendered, full_nodes)
+        full_map = {g["name"]: g["proxies"] for g in full_groups}
+        self.assertEqual(resolve_first_leaf(full_map, prof.policy("apns")), "APNs-Private-01")
+        self.assertEqual(resolve_first_leaf(full_map, prof.policy("private_node")), "APNs-Private-01")
+        self.assertEqual(resolve_first_leaf(full_map, prof.policy("finance")), "APNs-Private-01")
+        self.assertEqual(resolve_first_leaf(full_map, prof.policy("region_us")), "US-LA-01")
+        self.assertEqual(resolve_first_leaf(full_map, prof.policy("region_tw")), "TW-TPE-01")
+        self.assertEqual(resolve_first_leaf(full_map, prof.policy("region_jp")), "JP-TYO-01")
+        self.assertEqual(resolve_first_leaf(full_map, prof.policy("region_hk")), "HK-01")
+        self.assertEqual(resolve_first_leaf(full_map, prof.policy("region_sg")), "SG-01")
+        self.assertEqual(resolve_first_leaf(full_map, prof.policy("region_kr")), "KR-01")
+        self.assertEqual(resolve_first_leaf(full_map, prof.policy("region_other")), "DE-FRA-01")
+        # manual 首项仍为真实节点，DIRECT 仅在末尾作极端防空兜底
+        self.assertEqual(full_map[prof.policy("manual")][0], "APNs-Private-01")
+        self.assertEqual(full_map[prof.policy("manual")][-1], "DIRECT")
+
+        # 场景 2：最小纯机场单节点（无自建、无任何地区关键字）
+        min_groups = expand_custom_proxy_groups_to_mihomo(rendered, ["Airport-Generic-01"])
+        min_map = {g["name"]: g["proxies"] for g in min_groups}
+        self.assertEqual(len(min_groups), 32)
+        for name, proxies in min_map.items():
+            self.assertGreaterEqual(len(proxies), 1, f"纯机场单节点场景空策略组: {name}")
+        # private_node / finance 必须保持 REJECT 硬隔离，绝不偷跑商业机场
+        self.assertEqual(min_map[prof.policy("private_node")], ["REJECT"])
+        self.assertEqual(resolve_first_leaf(min_map, prof.policy("finance")), "REJECT")
+        # region_tw / region_us 具备 region_jp -> manual 两级显式兜底
+        self.assertEqual(
+            min_map[prof.policy("region_tw")],
+            [prof.policy("region_jp"), prof.policy("manual")],
+        )
+        self.assertEqual(
+            min_map[prof.policy("region_us")],
+            [prof.policy("region_jp"), prof.policy("manual")],
+        )
+        # 全部常规业务与地区组均平滑回落到 Airport-Generic-01
+        for pkey in (
+            "proxy",
+            "fallback",
+            "manual",
+            "apns",
+            "ai",
+            "core_account",
+            "region_hk",
+            "region_jp",
+            "region_tw",
+            "region_sg",
+            "region_us",
+            "region_kr",
+            "region_other",
+            "youtube",
+            "tiktok",
+            "netflix",
+            "disney",
+            "spotify",
+            "telegram",
+            "final",
+        ):
+            self.assertEqual(
+                resolve_first_leaf(min_map, prof.policy(pkey)),
+                "Airport-Generic-01",
+                f"纯机场单节点下 {pkey} 兜底结果异常",
+            )
+
+        # 场景 3：仅港节点纯机场（缺失日/美/台/新/韩/自建）
+        hk_groups = expand_custom_proxy_groups_to_mihomo(rendered, ["HK-01"])
+        hk_map = {g["name"]: g["proxies"] for g in hk_groups}
+        for name, proxies in hk_map.items():
+            self.assertGreaterEqual(len(proxies), 1, f"仅港节点场景空策略组: {name}")
+        self.assertEqual(resolve_first_leaf(hk_map, prof.policy("region_hk")), "HK-01")
+        self.assertEqual(resolve_first_leaf(hk_map, prof.policy("region_us")), "HK-01")
+        self.assertEqual(resolve_first_leaf(hk_map, prof.policy("region_tw")), "HK-01")
+        self.assertEqual(resolve_first_leaf(hk_map, prof.policy("private_node")), "REJECT")
+
+        # 场景 4：极端退化订阅（所有节点名均命中过滤关键词，正则命中 0 节点）
+        degen_groups = expand_custom_proxy_groups_to_mihomo(rendered, ["官网通知 剩余流量"])
+        degen_map = {g["name"]: g["proxies"] for g in degen_groups}
+        for name, proxies in degen_map.items():
+            self.assertGreaterEqual(len(proxies), 1, f"0 节点命中退化场景空策略组: {name}")
+        self.assertEqual(degen_map[prof.policy("manual")], ["DIRECT"])
+        self.assertEqual(resolve_first_leaf(degen_map, prof.policy("proxy")), "DIRECT")
+        self.assertEqual(resolve_first_leaf(degen_map, prof.policy("private_node")), "REJECT")
+
+        # 场景 5：render_mihomo_airport_smoke_config 产出合法 32 组配置供 mihomo -t 验证
+        airport_yaml = render_mihomo_airport_smoke_config(prof, root=ROOT)
+        airport_doc = yaml.safe_load(airport_yaml)
+        self.assertEqual(len(airport_doc["proxy-groups"]), 32)
+        all_valid_targets = (
+            {g["name"] for g in airport_doc["proxy-groups"]}
+            | {p["name"] for p in airport_doc["proxies"]}
+            | {"DIRECT", "REJECT", "REJECT-DROP", "PASS"}
+        )
+        for g in airport_doc["proxy-groups"]:
+            self.assertGreaterEqual(len(g["proxies"]), 1)
+            for member in g["proxies"]:
+                self.assertIn(member, all_valid_targets)
+
+    def test_f12_dead_fixture_removed_ssot_dist_verifier_and_agents_guardrails(
+        self,
+    ) -> None:
+        import build_modules
+        import bundle_upstreams
+        from build_modules import verify_dist_directory
+        from profile import load_profile
+
+        # 1. 废弃静态夹具已彻底清理
+        self.assertFalse((ROOT / "tests/mihomo_smoke_config.yaml").exists())
+        gitignore_txt = (ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertNotIn("mihomo_smoke_config.yaml", gitignore_txt)
+
+        # 2. verify_dist_directory 正向与负向破坏校验
+        prof, _ = load_profile(ROOT / "profile.yaml", root=ROOT, raise_on_error=True)
+        assert prof is not None
+        with tempfile.TemporaryDirectory() as tmp:
+            dist_dir = Path(tmp) / "dist"
+            ec_build = build_modules.main(
+                [
+                    "--profile",
+                    str(ROOT / "profile.yaml"),
+                    "--dist-dir",
+                    str(dist_dir),
+                    "--release-ref",
+                    "release",
+                    "--strict",
+                ]
+            )
+            self.assertEqual(ec_build, 0)
+            ec_bundle = bundle_upstreams.main(
+                [
+                    "--tmpl",
+                    str(ROOT / "subconverter/tower-main.ini.tmpl"),
+                    "--offline-stub",
+                    str(ROOT / "tests/upstream_stubs.yaml"),
+                    "--out-dir",
+                    str(dist_dir / "rulesets"),
+                    "--dist-dir",
+                    str(dist_dir),
+                ]
+            )
+            self.assertEqual(ec_bundle, 0)
+            (dist_dir / ".bundle-meta.json").unlink(missing_ok=True)
+
+            errs_ok = verify_dist_directory(
+                dist_dir,
+                profile=prof,
+                expect_bundled_upstreams=True,
+                expect_mrs=False,
+                root=ROOT,
+            )
+            self.assertEqual(errs_ok, [], f"正常 dist 校验意外失败: {errs_ok}")
+
+            # 负向 A：expected_sha 不匹配
+            errs_sha = verify_dist_directory(
+                dist_dir,
+                profile=prof,
+                expected_sha="0000000000000000000000000000000000000000",
+                expect_bundled_upstreams=True,
+                expect_mrs=False,
+                root=ROOT,
+            )
+            self.assertTrue(any("source_commit" in e for e in errs_sha))
+
+            # 负向 B：篡改文件内容导致 SHA-256 与字节数漂移
+            apns_copy = dist_dir / "rules/apns.list"
+            orig_apns = apns_copy.read_bytes()
+            apns_copy.write_bytes(orig_apns + b"\n# tampered\n")
+            errs_tamper = verify_dist_directory(
+                dist_dir,
+                profile=prof,
+                expect_bundled_upstreams=True,
+                expect_mrs=False,
+                root=ROOT,
+            )
+            self.assertTrue(any("rules/apns.list" in e for e in errs_tamper))
+            apns_copy.write_bytes(orig_apns)
+
+            # 负向 C：删除必备产物 rulesets/private-relay.list
+            (dist_dir / "rulesets/private-relay.list").unlink()
+            errs_missing = verify_dist_directory(
+                dist_dir,
+                profile=prof,
+                expect_bundled_upstreams=True,
+                expect_mrs=False,
+                root=ROOT,
+            )
+            self.assertTrue(any("rulesets/private-relay.list" in e for e in errs_missing))
+
+        # 3. AGENTS.md 覆盖 PR-1 / PR-2a / PR-2b / PR-3 全部最新护栏
+        agents_txt = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        for needle in (
+            "protect-main",
+            "source/private-relay.yaml",
+            "rulesets/private-relay.list",
+            "tier5-direct-dns.list",
+            "private-relay-guard",
+            "desktop-override.js",
+            "--verify-dist",
+            "内核保留字",
+            "[]REJECT",
+        ):
+            self.assertIn(needle, agents_txt, f"AGENTS.md 缺少关键护栏项: {needle}")
 
 
 if __name__ == "__main__":
