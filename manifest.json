@@ -1,0 +1,352 @@
+{
+  "schema_version": 1,
+  "source_commit": "f67515c1791239eeb2a406f84b9f067576ea78ba",
+  "release_ref": "release",
+  "built_at_utc": "2027-01-02T07:30:34Z",
+  "self_raw_url_rewrites": 16,
+  "artifacts": [
+    {
+      "path": "modules/egern/apns-guard.yaml",
+      "category": "module",
+      "bytes": 1718,
+      "sha256": "10280610b130978f1e43f8cbaa13431d42166a7042e1e546c823f4ca78e415e5",
+      "rule_count": 8
+    },
+    {
+      "path": "modules/egern/private-relay-guard.yaml",
+      "category": "module",
+      "bytes": 1770,
+      "sha256": "9665eeceee0b9a6b2259a329554771b1b84dd04f3016749799b48da506a81414",
+      "rule_count": 8
+    },
+    {
+      "path": "modules/egern/security-base.yaml",
+      "category": "module",
+      "bytes": 9921,
+      "sha256": "310aa52b53c3f269719bad4f919352f25ddf26be89b36eee58a8b41df3ef7bb0"
+    },
+    {
+      "path": "modules/mihomo/apns-guard.yaml",
+      "category": "module",
+      "bytes": 973,
+      "sha256": "2828b55b084536615efc9f869b07cafc45404aa2736ff8e17e7d99efbabcf5ec",
+      "rule_count": 8
+    },
+    {
+      "path": "modules/mihomo/desktop-override.js",
+      "category": "module",
+      "bytes": 15092,
+      "sha256": "ae583c75c29559f75cbb7d99947201eae69997b544fda8d5110f6ea614c51cab",
+      "rule_count": 21
+    },
+    {
+      "path": "modules/mihomo/security-override.yaml",
+      "category": "module",
+      "bytes": 10620,
+      "sha256": "266ca4c3b1c4fc27f6de69e273b5497aa01bfcca3d1ac0427decb7f08dc8bdff",
+      "rule_count": 1
+    },
+    {
+      "path": "modules/shadowrocket/apns-guard.module",
+      "category": "module",
+      "bytes": 966,
+      "sha256": "542f2b6e6fec138880704977d86a78983a9efacb6c48feb0f4fa3863d80ed28e",
+      "rule_count": 8
+    },
+    {
+      "path": "modules/shadowrocket/private-relay-guard.module",
+      "category": "module",
+      "bytes": 1094,
+      "sha256": "87069027a64e1fcd47b39eee033e6b37a8113886a6bf08fc2f6dc8c321f6a94d",
+      "rule_count": 7
+    },
+    {
+      "path": "modules/shadowrocket/security-base.module",
+      "category": "module",
+      "bytes": 2802,
+      "sha256": "b34afc2cf2beffbdadda532a6e959622599b6cd8fab402386671b0e79de8f97e"
+    },
+    {
+      "path": "modules/stash/apns-guard.stoverride",
+      "category": "module",
+      "bytes": 1002,
+      "sha256": "e57c19014047bfae178432f09cc62c3a81f60d1a203eba55e252d63cea92f2b0",
+      "rule_count": 8
+    },
+    {
+      "path": "modules/stash/private-relay-guard.stoverride",
+      "category": "module",
+      "bytes": 1087,
+      "sha256": "4dd191975a39b0190b674bfddff1c6c4064c7c869b1e511555bb61a99b333904",
+      "rule_count": 7
+    },
+    {
+      "path": "modules/stash/security-base.stoverride",
+      "category": "module",
+      "bytes": 2978,
+      "sha256": "d5706088748e28f5d8d1af85bdc8448903265d939167d37c90168c7d592e778d",
+      "rule_count": 1
+    },
+    {
+      "path": "modules/surge/apns-guard.sgmodule",
+      "category": "module",
+      "bytes": 1248,
+      "sha256": "8f66e15f7d02934af8ede3abf17190df57b715cd6440b81861d12d6a3be16606",
+      "rule_count": 8
+    },
+    {
+      "path": "modules/surge/private-relay-guard.sgmodule",
+      "category": "module",
+      "bytes": 1249,
+      "sha256": "1714a86f286833b7cf1c445c4864e1c02155288071c6d0e7d33d3667f803a1d0",
+      "rule_count": 7
+    },
+    {
+      "path": "modules/surge/security-base.sgmodule",
+      "category": "module",
+      "bytes": 2420,
+      "sha256": "e10228e80565ebbcd2abbca3b16077f7f474a427f29f2d4bdd97890cd1be9712"
+    },
+    {
+      "path": "mrs/apns-domain.mrs",
+      "category": "mrs",
+      "bytes": 99,
+      "sha256": "e7394bb41b7630acebcc57ff3dfe1f484acfd2690cc291788cf5336e6a06bd16",
+      "rule_count": 2,
+      "behavior": "domain"
+    },
+    {
+      "path": "mrs/apns-ipcidr.mrs",
+      "category": "mrs",
+      "bytes": 86,
+      "sha256": "b1fa404575bb2ce93c6d5cbbaa14f6a44ec370cd3e50a9421ccfd15223e4e8e4",
+      "rule_count": 5,
+      "behavior": "ipcidr"
+    },
+    {
+      "path": "mrs/private-relay-domain.mrs",
+      "category": "mrs",
+      "bytes": 146,
+      "sha256": "e4cc93a264af9318d5dd811b6a5ca381baff55b987fb228570de0ae15a7bb1da",
+      "rule_count": 7,
+      "behavior": "domain"
+    },
+    {
+      "path": "mrs/security-direct-domain.mrs",
+      "category": "mrs",
+      "bytes": 642,
+      "sha256": "ce0131231fdeeb1df2b0a575ed2858d0783cab1b9df3be48a47c0599faa5a217",
+      "rule_count": 69,
+      "behavior": "domain"
+    },
+    {
+      "path": "mrs/security-direct-ipcidr.mrs",
+      "category": "mrs",
+      "bytes": 126,
+      "sha256": "820b14ddf162cdd6c6fc55e41eef68244f472fabbe693c59db524988432a5447",
+      "rule_count": 11,
+      "behavior": "ipcidr"
+    },
+    {
+      "path": "rules/apns.list",
+      "category": "ruleset",
+      "bytes": 567,
+      "sha256": "c437ec6d906f0e6941bdb05118fb174475e8f3944c53c9833f20fa64f5a73c66",
+      "rule_count": 7
+    },
+    {
+      "path": "rulesets/private-relay.list",
+      "category": "ruleset",
+      "bytes": 472,
+      "sha256": "248c35f763039797458098c4c3c7da48bb8e56bb4a8ba636cd1ac04a144ee291",
+      "rule_count": 7
+    },
+    {
+      "path": "rulesets/tier2-direct.list",
+      "category": "bundled_ruleset",
+      "bytes": 3918,
+      "sha256": "1f889e6f650e07748d95b625e6fcc7b29aeeac432f75d7c98b0140429b8d8139",
+      "tier": 2,
+      "rule_count": 96,
+      "sources": [
+        "non_ip/apple_cn.txt",
+        "non_ip/microsoft_cdn.txt",
+        "classical/steam@cn.list"
+      ]
+    },
+    {
+      "path": "rulesets/tier3-apple.list",
+      "category": "bundled_ruleset",
+      "bytes": 53380,
+      "sha256": "07dc9dfd57c8bd815199ffa1d28e2d121ad2b61b6026442237708a2d67803ca3",
+      "tier": 3,
+      "rule_count": 1669,
+      "sources": [
+        "classical/apple.list"
+      ]
+    },
+    {
+      "path": "rulesets/tier3-disney.list",
+      "category": "bundled_ruleset",
+      "bytes": 6752,
+      "sha256": "be333a83d5c245058aebe855567b8f778f5e85f1373b12d43ccd42c3483fbae0",
+      "tier": 3,
+      "rule_count": 223,
+      "sources": [
+        "classical/disney.list"
+      ]
+    },
+    {
+      "path": "rulesets/tier3-microsoft.list",
+      "category": "bundled_ruleset",
+      "bytes": 2242,
+      "sha256": "c7a656444502572d971fd8dbe50a425673b4abfe62c2bf67bf99d4cc66fc9797",
+      "tier": 3,
+      "rule_count": 83,
+      "sources": [
+        "non_ip/microsoft.txt"
+      ]
+    },
+    {
+      "path": "rulesets/tier3-netflix.list",
+      "category": "bundled_ruleset",
+      "bytes": 993,
+      "sha256": "90a8d1feb912cf0fe2013ace0805e5caf881c86930890cf4739d8ec3dd391939",
+      "tier": 3,
+      "rule_count": 28,
+      "sources": [
+        "classical/netflix.list"
+      ]
+    },
+    {
+      "path": "rulesets/tier3-proxy.list",
+      "category": "bundled_ruleset",
+      "bytes": 302,
+      "sha256": "536e4e0ef46aa0edd31ef6d56cc6dc95c4b6a23df45bcde196757310a1de8097",
+      "tier": 3,
+      "rule_count": 11,
+      "sources": [
+        "classical/onedrive.list"
+      ]
+    },
+    {
+      "path": "rulesets/tier3-spotify.list",
+      "category": "bundled_ruleset",
+      "bytes": 911,
+      "sha256": "585b01b320b785774f911f88ce79151d2917e931ce2a1f1eb593787666f49c89",
+      "tier": 3,
+      "rule_count": 28,
+      "sources": [
+        "classical/spotify.list"
+      ]
+    },
+    {
+      "path": "rulesets/tier3-steam.list",
+      "category": "bundled_ruleset",
+      "bytes": 2024,
+      "sha256": "0972fc979ed578a46bee732218c63451cc3ab28a3c17cdaf96b4393e93f775b2",
+      "tier": 3,
+      "rule_count": 61,
+      "sources": [
+        "classical/steam.list"
+      ]
+    },
+    {
+      "path": "rulesets/tier3-telegram.list",
+      "category": "bundled_ruleset",
+      "bytes": 349,
+      "sha256": "499be7d3c31b5c17c5b31589fac1cfd6191a2b3fe684301ce168fd3523d26d99",
+      "tier": 3,
+      "rule_count": 14,
+      "sources": [
+        "non_ip/telegram.txt"
+      ]
+    },
+    {
+      "path": "rulesets/tier3-tiktok.list",
+      "category": "bundled_ruleset",
+      "bytes": 1410,
+      "sha256": "82a5665effca25d81b27511d2709155eeba560e8f8ecc65f3e7ed0752944f33f",
+      "tier": 3,
+      "rule_count": 44,
+      "sources": [
+        "classical/tiktok.list"
+      ]
+    },
+    {
+      "path": "rulesets/tier3-youtube.list",
+      "category": "bundled_ruleset",
+      "bytes": 5297,
+      "sha256": "f5690b0eb5e0175667c45b8fb40b30030390bbc5bb639d13cd9a586b57107c32",
+      "tier": 3,
+      "rule_count": 194,
+      "sources": [
+        "classical/youtube.list"
+      ]
+    },
+    {
+      "path": "rulesets/tier5-apple.list",
+      "category": "bundled_ruleset",
+      "bytes": 343,
+      "sha256": "5850c18d028f081600cd78e3302e5a8bcdd3a634feccd488bac6b82ba894be43",
+      "tier": 5,
+      "rule_count": 10,
+      "sources": [
+        "ip/apple_services.txt"
+      ]
+    },
+    {
+      "path": "rulesets/tier5-direct-dns.list",
+      "category": "bundled_ruleset",
+      "bytes": 28745,
+      "sha256": "236bd8c72bf102ffe361d4e8615c7e264a7313b85c391ba34edaf063fef1b36d",
+      "tier": 5,
+      "rule_count": 1101,
+      "sources": [
+        "derived:tier5-direct.list (DOMAIN/DOMAIN-SUFFIX only)"
+      ]
+    },
+    {
+      "path": "rulesets/tier5-direct.list",
+      "category": "bundled_ruleset",
+      "bytes": 29041,
+      "sha256": "a547f503de3ae63fe66608e4da38f95dda94842e258f98a0066e709d30383a58",
+      "tier": 5,
+      "rule_count": 1124,
+      "sources": [
+        "non_ip/domestic.txt",
+        "non_ip/direct.txt"
+      ]
+    },
+    {
+      "path": "rulesets/tier5-proxy.list",
+      "category": "bundled_ruleset",
+      "bytes": 35826,
+      "sha256": "86d7f9f72d1858c3bc976165f687d292f1b6e6ef53dc938bc4281f5301efc86c",
+      "tier": 5,
+      "rule_count": 1353,
+      "sources": [
+        "non_ip/cdn.txt",
+        "non_ip/global.txt"
+      ]
+    },
+    {
+      "path": "rulesets/tier5-telegram.list",
+      "category": "bundled_ruleset",
+      "bytes": 462,
+      "sha256": "b66e0185e31e074409f19f9b68593de00e32c19e9b78ecf7c5df03dbcfcf8bdf",
+      "tier": 5,
+      "rule_count": 13,
+      "sources": [
+        "ip/telegram.txt"
+      ]
+    },
+    {
+      "path": "subconverter/tower-main.ini",
+      "category": "subconverter",
+      "bytes": 35048,
+      "sha256": "941cd4c077a1c3bb2d556f09f645fdd312b494f5a15ee72d19247347b9474b41",
+      "rule_count": 303
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+# Auto-generated from source/private-relay.yaml. DO NOT EDIT DIRECTLY.
+# 可选模块（仅 enable 双跳启用模式，未挂载时零副作用）：兼容 Stash 3.x / 5.x，默认指向主配置「🇺🇸 美国节点」策略组；
+# 若独立挂载至第三方机场配置（无该策略组），请将下方所有「🇺🇸 美国节点」替换为目标海外策略组名（如 PROXY）。
+# QUIC 快速回退 HTTP/2 依赖宿主 security-base.stoverride 中的非国内 UDP:443 拦截规则。
+name: "iCloud 私密转送（Private Relay）独立启用模块"
+desc: "由 source/private-relay.yaml 自动编译，置顶接管地区探测与 6 个中继端点（兼容 Stash 3.x / 5.x）"
+
+rules:
+  - "DOMAIN,gspe1-ssl.ls.apple.com,🇺🇸 美国节点"
+  - "DOMAIN,mask.icloud.com,🇺🇸 美国节点"
+  - "DOMAIN,mask-h2.icloud.com,🇺🇸 美国节点"
+  - "DOMAIN,mask-api.icloud.com,🇺🇸 美国节点"
+  - "DOMAIN,mask.apple-dns.net,🇺🇸 美国节点"
+  - "DOMAIN,mask-t.apple-dns.net,🇺🇸 美国节点"
+  - "DOMAIN,oblivious.icloud.com,🇺🇸 美国节点"

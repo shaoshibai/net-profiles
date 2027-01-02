@@ -1,0 +1,10 @@
+# Auto-generated from source/private-relay.yaml. DO NOT EDIT DIRECTLY.
+# iCloud Private Relay enable-only pure ruleset (zero policy name, 1 region probe + 6 relay endpoints).
+# Route to an overseas proxy group (e.g. US) to enable double-hop Private Relay; never REJECT mask* domains.
+DOMAIN,gspe1-ssl.ls.apple.com
+DOMAIN,mask.icloud.com
+DOMAIN,mask-h2.icloud.com
+DOMAIN,mask-api.icloud.com
+DOMAIN,mask.apple-dns.net
+DOMAIN,mask-t.apple-dns.net
+DOMAIN,oblivious.icloud.com
