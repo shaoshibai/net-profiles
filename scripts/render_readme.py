@@ -77,14 +77,16 @@ def render_stats_block(
     u_orig = meta["upstream_original_count"]
     u_buckets = meta["upstream_bucket_count"]
     u_dir = meta["upstream_ruleset_dir"]
+    derived_cnt = len(meta.get("derived_rulesets", []))
+    derived_suffix = f" + `{derived_cnt}` 份同源派生纯域名 DNS 表" if derived_cnt else ""
     if u_mode == "release_bundle" and u_cdn == "jsdelivr":
         upstream_desc = (
-            f"`{u_mode}` + `{u_cdn}`（`{u_orig}` 源保序预聚合为 `{u_buckets}` 个托管规则桶 "
+            f"`{u_mode}` + `{u_cdn}`（`{u_orig}` 源保序预聚合为 `{u_buckets}` 个托管规则桶{derived_suffix} "
             f"`{u_dir}/*.list`，经 jsDelivr 零 GitHub Raw 并发）"
         )
     else:
         upstream_desc = (
-            f"`{u_mode}` + `{u_cdn}`（`{u_orig}` 原始上游 / `{u_buckets}` 确定性桶，"
+            f"`{u_mode}` + `{u_cdn}`（`{u_orig}` 原始上游 / `{u_buckets}` 确定性桶{derived_suffix}，"
             "由 `profile.yaml` 的 `upstream` 块控制）"
         )
     lines = [
@@ -102,6 +104,8 @@ def render_stats_block(
 def render_artifacts_block(
     profile: ProfileConfig,
     meta: dict[str, Any],
+    *,
+    assertion_count: int = 0,
 ) -> str:
     """渲染 AUTO-GEN:ARTIFACTS 三张结构化产物索引表。"""
     apns_policy = profile.policy("apns")
@@ -112,12 +116,14 @@ def render_artifacts_block(
     u_dir = meta["upstream_ruleset_dir"]
     u_orig = meta["upstream_original_count"]
     u_buckets = meta["upstream_bucket_count"]
+    derived_rulesets = meta.get("derived_rulesets", [])
 
     lines: list[str] = [
         "### 1. 全端模块与远程配置索引",
         "",
         f"> 当前主订阅通道：`{subscribe_ref}`（修改 `profile.yaml` 的 `repo.subscribe_ref` 并重跑 `render_readme.py` 即可统一切流）。"
-        f"独立 APNs 守卫默认指向主配置 `{apns_policy}`；挂载至第三方机场配置（无该策略组）时请按各端提示改为 `PROXY`。",
+        f"独立 APNs 守卫默认指向主配置 `{apns_policy}`；挂载至第三方机场配置（无该策略组）时请按各端提示改为 `PROXY`。"
+        "iCloud 私密转送（`private-relay-guard`）为**可选启用模块**（仅 enable 双跳模式，未挂载时零副作用）。",
         "",
         "| 目标 / 客户端 | 产物文件与用途 | 规则数 | Raw 订阅链接 | 导入顺序与兼容提示 |",
         "| :--- | :--- | :---: | :--- | :--- |",
@@ -126,7 +132,7 @@ def render_artifacts_block(
     for core in meta["core_artifacts"]:
         rc = f"`{core['rule_count']}` 条" if core.get("rule_count") is not None else "—"
         url_cell = f"`{core['subscribe_url']}`"
-        if core["path"] == "subconverter/tower-main.ini" and core.get("jsdelivr_url"):
+        if core["path"] in ("subconverter/tower-main.ini", "rulesets/private-relay.list") and core.get("jsdelivr_url"):
             url_cell += f"<br>CDN: `{core['jsdelivr_url']}`"
         lines.append(
             f"| **{core['label']}** "
@@ -145,11 +151,14 @@ def render_artifacts_block(
                 if f_spec.get("rule_count") is not None
                 else "DNS/配置"
             )
-            note = (
-                import_note
-                if idx == 0
-                else "挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名"
-            )
+            if f_spec.get("import_note"):
+                note = str(f_spec["import_note"])
+            else:
+                note = (
+                    import_note
+                    if idx == 0
+                    else "挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名"
+                )
             lines.append(
                 f"| **{label}** "
                 f"| `{f_spec['path']}`<br>{f_spec['role']} "
@@ -180,14 +189,20 @@ def render_artifacts_block(
             f"| `{mrs['release_url']}` |"
         )
 
+    derived_note = (
+        f" + `{len(derived_rulesets)}` 份同源派生纯域名 DNS 表"
+        if derived_rulesets
+        else ""
+    )
+    regression_desc = f"{assertion_count} 组" if assertion_count else "全量"
     lines.extend(
         [
             "",
             f"### 3. CI 预聚合上游规则桶索引（`{u_dir}/*.list`）",
             "",
             f"> 为彻底消除 Egern 等客户端导入模板时并发直连 `raw.githubusercontent.com` 触发 429/503 频控，"
-            f"CI 在 `main` 发布及每日定时巡检中对全部 `{u_orig}` 个外部上游源执行三层熔断校验（传输/HTML 污染、格式一致性、体量漂移、`no-resolve` 审计及 288 组等效性回归），"
-            f"严格保序清洗去重后原子托管为 `{u_buckets}` 个独立规则桶至 `{u_rel_ref}` 分支（当前 `profile.yaml` 配置：`mode={u_mode}`, `cdn={u_cdn}`）。",
+            f"CI 在 `main` 发布及每日定时巡检中对全部 `{u_orig}` 个外部上游源执行三层熔断校验（传输/HTML 污染、格式一致性、体量漂移、`no-resolve` 审计及 {regression_desc}等效性回归），"
+            f"严格保序清洗去重后原子托管为 `{u_buckets}` 个独立规则桶{derived_note}至 `{u_rel_ref}` 分支（当前 `profile.yaml` 配置：`mode={u_mode}`, `cdn={u_cdn}`）。",
             ">",
             f"> **Fork 首次发布说明**：Fork 用户修改 `profile.yaml` 并首次推送 `main` 后，GitHub Actions（`publish-release`）会自动建立 `{u_rel_ref}` 分支及全部 `{u_dir}/*.list`；"
             '在首次建立 `release` 分支前如需立即试用，可临时将 `profile.yaml` 中 `upstream` 设为 `mode: "direct"` + `cdn: "jsdelivr"` 过渡。',
@@ -205,6 +220,16 @@ def render_artifacts_block(
             f"| `{b['policy_name']}` "
             f"| {srcs} "
             f"| `{b['release_url']}` |"
+        )
+
+    for d in derived_rulesets:
+        srcs = " + ".join(f"`{lbl}`" for lbl in d["source_labels"])
+        lines.append(
+            f"| `{d['path']}` "
+            f"| Tier {d['tier']} "
+            f"| `{d['policy_name']}` "
+            f"| {srcs} "
+            f"| `{d['release_url']}` |"
         )
 
     return "\n".join(lines)
@@ -229,7 +254,9 @@ def render_readme_content(
         client_count=client_count,
         assertion_count=assertion_count,
     )
-    artifacts_body = render_artifacts_block(profile, meta)
+    artifacts_body = render_artifacts_block(
+        profile, meta, assertion_count=assertion_count
+    )
 
     updated = _replace_anchor_block(
         readme_text,

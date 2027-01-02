@@ -37,9 +37,14 @@ from router_sim import (  # noqa: E402
     _load_upstream_stubs,
 )
 from upstream_plan import (  # noqa: E402
+    DERIVED_DIRECT_DNS_FILENAME,
+    STATIC_RULESET_FILENAMES,
     UpstreamBucket,
     clean_and_dedup_upstream_texts,
+    extract_pure_domain_dns_lines,
     plan_upstream_buckets,
+    promote_apple_ota_rules,
+    strip_global_shadowing_tlds,
 )
 
 
@@ -317,16 +322,54 @@ def bundle_upstreams(
         )
         return 1, None
 
-    # 阶段 2：全量内存清洗与保序去重（任何异常均在落盘前中止）
+    # 阶段 2：全量内存清洗、跨桶语义修正与同源派生（任何异常均在落盘前中止）
     compiled_files: dict[str, bytes] = {}
     buckets_meta: dict[str, dict[str, Any]] = {}
     total_rules = 0
     total_dups = 0
+    stripped_global_tlds: list[str] = []
+    promoted_ota_count = 0
 
     try:
+        bucket_lines: dict[str, list[str]] = {}
+        bucket_dups: dict[str, int] = {}
         for b in buckets:
             named_texts = [(short_label(u), raw_texts[u]) for u in b.source_urls]
             cleaned_lines, dropped_dups = clean_and_dedup_upstream_texts(named_texts)
+            if not cleaned_lines:
+                raise ValueError(f"聚合桶 {b.filename} 清洗后为空")
+            bucket_lines[b.filename] = cleaned_lines
+            bucket_dups[b.filename] = dropped_dups
+
+        # 保存提级前的 tier5-direct.list 完整快照，供 Egern 纯域名 DNS 派生与 global.txt 冲突 TLD 扫描复用
+        tier5_direct_snapshot = list(bucket_lines.get("tier5-direct.list", []))
+
+        # F-07: 将 tier5-direct.list 中被 apple.list 遮蔽的 23 条 Apple OTA / 应用下载 CDN 提级至 tier2-direct.list
+        if "tier2-direct.list" in bucket_lines and "tier5-direct.list" in bucket_lines:
+            updated_t2, updated_t5, promoted_ota_count = promote_apple_ota_rules(
+                bucket_lines["tier2-direct.list"],
+                bucket_lines["tier5-direct.list"],
+            )
+            bucket_lines["tier2-direct.list"] = updated_t2
+            bucket_lines["tier5-direct.list"] = updated_t5
+
+        # F-06: 从含 non_ip/global.txt 的代理桶剥离 11 个高频混用 TLD 与非保护冲突 TLD（保留 jp/uk/de/fr/tw/kr/au）
+        bucket_stripped_tlds: dict[str, list[str]] = {}
+        for b in buckets:
+            if any(u.endswith("/non_ip/global.txt") for u in b.source_urls):
+                filtered_lines, stripped = strip_global_shadowing_tlds(
+                    bucket_lines[b.filename],
+                    direct_lines=tier5_direct_snapshot,
+                )
+                if not filtered_lines:
+                    raise ValueError(f"聚合桶 {b.filename} 剥离混用 TLD 后为空")
+                bucket_lines[b.filename] = filtered_lines
+                bucket_stripped_tlds[b.filename] = stripped
+                stripped_global_tlds.extend(stripped)
+
+        for b in buckets:
+            cleaned_lines = bucket_lines[b.filename]
+            dropped_dups = bucket_dups[b.filename]
             if not cleaned_lines:
                 raise ValueError(f"聚合桶 {b.filename} 清洗后为空")
             payload = ("\n".join(cleaned_lines) + "\n").encode("utf-8")
@@ -334,7 +377,7 @@ def bundle_upstreams(
             compiled_files[b.filename] = payload
             total_rules += len(cleaned_lines)
             total_dups += dropped_dups
-            buckets_meta[b.filename] = {
+            meta_entry: dict[str, Any] = {
                 "bucket_id": b.bucket_id,
                 "tier": b.tier,
                 "policy_key": b.policy_key,
@@ -344,6 +387,30 @@ def bundle_upstreams(
                 "sha256": sha,
                 "sources": list(b.source_labels),
                 "source_urls": list(b.source_urls),
+            }
+            if b.filename in bucket_stripped_tlds:
+                meta_entry["stripped_tlds"] = bucket_stripped_tlds[b.filename]
+            buckets_meta[b.filename] = meta_entry
+
+        # F-09: 同源派生专供 Egern dns.forward 的纯域名表（仅含 DOMAIN / DOMAIN-SUFFIX，零 PROCESS-NAME/KEYWORD/WILDCARD）
+        if tier5_direct_snapshot:
+            dns_lines = extract_pure_domain_dns_lines(tier5_direct_snapshot)
+            if not dns_lines:
+                raise ValueError(f"同源派生 {DERIVED_DIRECT_DNS_FILENAME} 后为空")
+            dns_payload = ("\n".join(dns_lines) + "\n").encode("utf-8")
+            dns_sha = hashlib.sha256(dns_payload).hexdigest()
+            compiled_files[DERIVED_DIRECT_DNS_FILENAME] = dns_payload
+            total_rules += len(dns_lines)
+            buckets_meta[DERIVED_DIRECT_DNS_FILENAME] = {
+                "bucket_id": DERIVED_DIRECT_DNS_FILENAME.removesuffix(".list"),
+                "tier": 5,
+                "policy_key": "direct",
+                "rule_count": len(dns_lines),
+                "dropped_duplicates": len(tier5_direct_snapshot) - len(dns_lines),
+                "bytes": len(dns_payload),
+                "sha256": dns_sha,
+                "sources": ["derived:tier5-direct.list (DOMAIN/DOMAIN-SUFFIX only)"],
+                "source_urls": [],
             }
     except Exception as exc:  # noqa: BLE001
         print(
@@ -369,9 +436,10 @@ def bundle_upstreams(
         for fname in sorted(expected_names):
             os.replace(staging_dir / fname, out_dir / fname)
 
-        # 清理目录中不再属于本次规划的过时 .list 文件
+        # 清理目录中不再属于本次规划的过时 .list 文件（保留静态独立规则集如 private-relay.list）
+        keep_names = expected_names | set(STATIC_RULESET_FILENAMES)
         for existing in list(out_dir.glob("*.list")):
-            if existing.name not in expected_names:
+            if existing.name not in keep_names:
                 existing.unlink()
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
@@ -380,15 +448,19 @@ def bundle_upstreams(
         "schema_version": 1,
         "mode": source_mode,
         "total_upstream_sources": len(urls),
-        "total_buckets": len(buckets),
+        "total_buckets": len(buckets_meta),
         "total_rules": total_rules,
         "total_dropped_duplicates": total_dups,
+        "promoted_apple_ota_rules": promoted_ota_count,
+        "stripped_global_tlds": sorted(set(stripped_global_tlds)),
         "buckets": buckets_meta,
     }
 
     print(
-        f"Bundled:   {len(buckets)} ruleset buckets from {len(urls)} upstreams -> {out_dir} "
-        f"(rules={total_rules}, deduped={total_dups}, mode={source_mode})"
+        f"Bundled:   {len(buckets_meta)} ruleset files ({len(buckets)} upstream buckets"
+        f"{' + 1 derived DNS' if DERIVED_DIRECT_DNS_FILENAME in compiled_files else ''}) "
+        f"from {len(urls)} upstreams -> {out_dir} "
+        f"(rules={total_rules}, deduped={total_dups}, stripped_tlds={sorted(set(stripped_global_tlds))}, mode={source_mode})"
     )
 
     if dist_dir is not None:

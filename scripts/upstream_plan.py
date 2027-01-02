@@ -30,6 +30,46 @@ _TIER_HEADER_RE = re.compile(r"^;\s*=+\s*第\s*(\d+)\s*级")
 _TIER_TAG_RE = re.compile(r"@tier:(\d+)")
 _POLICY_PLACEHOLDER_RE = re.compile(r"^\$\{policy\.([A-Za-z0-9_]+)\}$")
 
+DERIVED_DIRECT_DNS_FILENAME = "tier5-direct-dns.list"
+STATIC_RULESET_FILENAMES: frozenset[str] = frozenset({"private-relay.list"})
+
+# F-07: 从 domestic.txt / tier5-direct.list 提级至第 2 级（apple.list 之上）的 23 条国内 Apple OTA / 应用下载 CDN
+APPLE_OTA_CDN_RULES: tuple[str, ...] = (
+    "DOMAIN-SUFFIX,adcdownload.apple.com",
+    "DOMAIN-SUFFIX,aod.itunes.apple.com",
+    "DOMAIN-SUFFIX,appldnld.apple.com",
+    "DOMAIN-SUFFIX,appldnld.g.aaplimg.com",
+    "DOMAIN-SUFFIX,cds-cdn.v.aaplimg.com",
+    "DOMAIN-SUFFIX,cds.apple.com",
+    "DOMAIN-SUFFIX,cdsassets.apple.com",
+    "DOMAIN-SUFFIX,devstreaming-cdn.apple.com",
+    "DOMAIN-SUFFIX,download.developer.apple.com",
+    "DOMAIN-SUFFIX,iosapps.itunes.apple.com",
+    "DOMAIN-SUFFIX,iosapps.itunes.g.aaplimg.com",
+    "DOMAIN-SUFFIX,lcdn-locator.apple.com",
+    "DOMAIN-SUFFIX,mesu.apple.com",
+    "DOMAIN-SUFFIX,mvod.itunes.apple.com",
+    "DOMAIN-SUFFIX,oscdn.apple.com",
+    "DOMAIN-SUFFIX,osxapps.itunes.apple.com",
+    "DOMAIN-SUFFIX,osxapps.itunes.g.aaplimg.com",
+    "DOMAIN-SUFFIX,streamingaudio.itunes.apple.com",
+    "DOMAIN-SUFFIX,swcdn.apple.com",
+    "DOMAIN-SUFFIX,swcdn.g.aaplimg.com",
+    "DOMAIN-SUFFIX,swdist.apple.com",
+    "DOMAIN-SUFFIX,updates-http.cdn-apple.com",
+    "DOMAIN-SUFFIX,updates.cdn-apple.com",
+)
+
+# F-06: global.txt 中与国内高频服务混用的 11 个单标签 TLD（剥离后交由下层国内直连 / GEOIP,CN / FINAL 精确判定）
+STRIPPED_GLOBAL_MIXED_TLDS: frozenset[str] = frozenset(
+    {"hk", "fm", "ai", "tv", "me", "io", "co", "cc", "im", "la", "so"}
+)
+
+# F-06: 明确保留的纯海外国别 TLD，避免因 direct.txt 中个别站点同后缀被误删导致 example.jp / shop.uk 失去前置代理
+PROTECTED_OVERSEAS_CCTLDS: frozenset[str] = frozenset(
+    {"jp", "uk", "de", "fr", "tw", "kr", "au"}
+)
+
 
 @dataclass(frozen=True)
 class UpstreamBucket:
@@ -388,3 +428,113 @@ def clean_and_dedup_upstream_texts(
                 cleaned.append(line)
 
     return cleaned, dropped_dups
+
+
+def expected_bundled_ruleset_filenames(tmpl_text: str) -> list[str]:
+    """返回基于模板规划的全部预聚合与同源派生规则桶文件名（含 Egern DNS 专用纯域名子集）。"""
+    buckets = plan_upstream_buckets(tmpl_text)
+    names = [b.filename for b in buckets]
+    if "tier5-direct.list" in names and DERIVED_DIRECT_DNS_FILENAME not in names:
+        names.append(DERIVED_DIRECT_DNS_FILENAME)
+    return sorted(names)
+
+
+def expected_bundled_ruleset_paths(
+    tmpl_text: str, ruleset_dir: str = "rulesets"
+) -> set[str]:
+    """返回预聚合与同源派生规则桶的相对路径集合（供 CI manifest 校验）。"""
+    d = ruleset_dir.strip("/") or "rulesets"
+    return {f"{d}/{fname}" for fname in expected_bundled_ruleset_filenames(tmpl_text)}
+
+
+def extract_pure_domain_dns_lines(lines: list[str]) -> list[str]:
+    """从清洗后的 classical 规则流中提取仅含 DOMAIN / DOMAIN-SUFFIX 的纯域名行（保序去重）。
+
+    用于为 Egern dns.forward proxy_rule_set 生成纯净国内域名表（剥离 PROCESS-NAME /
+    DOMAIN-KEYWORD / DOMAIN-WILDCARD / IP-* 等非纯域名条目）。
+    """
+    seen: set[str] = set()
+    pure: list[str] = []
+    for raw in lines:
+        s = raw.strip()
+        if not s or "," not in s:
+            continue
+        rtype, rest = s.split(",", 1)
+        rtype_u = rtype.strip().upper()
+        if rtype_u not in ("DOMAIN", "DOMAIN-SUFFIX"):
+            continue
+        val = rest.split(",", 1)[0].strip().lower().strip(".")
+        if not val:
+            continue
+        normalized = f"{rtype_u},{val}"
+        if normalized not in seen:
+            seen.add(normalized)
+            pure.append(normalized)
+    return pure
+
+
+def promote_apple_ota_rules(
+    tier2_lines: list[str],
+    tier5_direct_lines: list[str],
+) -> tuple[list[str], list[str], int]:
+    """F-07: 从 tier5-direct.list 剥离被 apple.list 遮蔽的 23 条 Apple OTA CDN，并保序提级合入 tier2-direct.list。"""
+    ota_set = {r.lower() for r in APPLE_OTA_CDN_RULES}
+    cleaned_tier5: list[str] = []
+    removed = 0
+    for line in tier5_direct_lines:
+        if line.strip().lower() in ota_set:
+            removed += 1
+            continue
+        cleaned_tier5.append(line)
+
+    tier2_seen = {line.strip().lower() for line in tier2_lines}
+    updated_tier2 = list(tier2_lines)
+    for rule in APPLE_OTA_CDN_RULES:
+        if rule.lower() not in tier2_seen:
+            tier2_seen.add(rule.lower())
+            updated_tier2.append(rule)
+
+    return updated_tier2, cleaned_tier5, removed
+
+
+def strip_global_shadowing_tlds(
+    lines: list[str],
+    *,
+    direct_lines: list[str],
+) -> tuple[list[str], list[str]]:
+    """F-06: 从含 global.txt 的代理桶中剥离 11 个高频混用单标签 TLD 及与国内直连冲突的非保护 TLD。
+
+    显式保留 PROTECTED_OVERSEAS_CCTLDS（jp/uk/de/fr/tw/kr/au）以确保 example.jp / shop.uk 等继续命中代理。
+    返回 `(filtered_lines, sorted_stripped_tlds)`。
+    """
+    direct_tlds: set[str] = set()
+    for raw in direct_lines:
+        s = raw.strip()
+        if "," not in s:
+            continue
+        rtype, rest = s.split(",", 1)
+        if rtype.strip().upper() not in ("DOMAIN", "DOMAIN-SUFFIX"):
+            continue
+        host = rest.split(",", 1)[0].strip().lower().strip(".")
+        if host:
+            direct_tlds.add(host.rsplit(".", 1)[-1])
+
+    tlds_to_strip = (
+        STRIPPED_GLOBAL_MIXED_TLDS | (direct_tlds - PROTECTED_OVERSEAS_CCTLDS)
+    ) - PROTECTED_OVERSEAS_CCTLDS
+
+    filtered: list[str] = []
+    stripped_found: set[str] = set()
+    for line in lines:
+        s = line.strip()
+        if "," in s:
+            rtype, rest = s.split(",", 1)
+            if rtype.strip().upper() == "DOMAIN-SUFFIX":
+                val = rest.split(",", 1)[0].strip().lower().strip(".")
+                if val and "." not in val and val in tlds_to_strip:
+                    stripped_found.add(val)
+                    continue
+        filtered.append(line)
+
+    return filtered, sorted(stripped_found)
+

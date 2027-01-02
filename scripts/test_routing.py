@@ -227,6 +227,9 @@ def main(argv: list[str] | None = None) -> int:
             process_name=p.get("process_name"),
         )
         base_expect: dict[str, Any] = case.get("expect", {})
+        per_mode_expect: dict[str, dict[str, Any]] = case.get("expect_by_mode", {})
+        if args.mode in per_mode_expect:
+            base_expect = {**base_expect, **per_mode_expect[args.mode]}
         per_client_expect: dict[str, dict[str, Any]] = case.get("expect_by_client", {})
 
         for client in clients:

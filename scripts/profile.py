@@ -208,7 +208,15 @@ class ProfileConfig:
         return ref_or_literal
 
     def module_meta(self, module_key: str, client: str) -> tuple[str, str, str]:
-        return self.modules[module_key].resolve_for(client)
+        if module_key in self.modules:
+            return self.modules[module_key].resolve_for(client)
+        if module_key == "private_relay":
+            return (
+                "iCloud Private Relay Guard",
+                "Optional module routing Private Relay region probe and 6 relay endpoints to designated proxy group",
+                "Custom",
+            )
+        raise KeyError(f"Profile 缺少模块元数据 '{module_key}'")
 
     def _known_self_refs(self) -> list[str]:
         return sorted(
@@ -411,10 +419,13 @@ def load_profile(
     if not isinstance(modules_raw, dict):
         diags.append(_err(rel_file, "缺少必填块 'modules'"))
     else:
-        for mkey in REQUIRED_MODULE_KEYS:
+        module_keys_to_load = list(REQUIRED_MODULE_KEYS) + [
+            k for k in modules_raw.keys() if k not in REQUIRED_MODULE_KEYS
+        ]
+        for mkey in module_keys_to_load:
             mval = modules_raw.get(mkey)
             if not isinstance(mval, dict):
-                diags.append(_err(rel_file, f"modules 缺少必需模块配置 '{mkey}'"))
+                diags.append(_err(rel_file, f"modules 缺少或非法模块配置 '{mkey}'"))
                 continue
             enabled = mval.get("enabled", True)
             if not isinstance(enabled, bool):

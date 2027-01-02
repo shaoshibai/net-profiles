@@ -1,16 +1,16 @@
 # Net Profiles
 
-面向中国大陆多端环境的统一代理分流模板与安全底座仓库：一份 `tower-main.ini` 管全端 5 级分流，一份纯规则源 `rules/apns.list` + 一份 `source/security-source.yaml` 经 GitHub Actions 自动编译同步 11 份客户端模块（6 份安全底座 + 5 份独立解耦 APNs 守卫）。
+面向中国大陆多端环境的统一代理分流模板与安全底座仓库：一份 `tower-main.ini` 管全端 5 级分流，搭配 `rules/apns.list`、`source/security-source.yaml` 与 `source/private-relay.yaml` 经 GitHub Actions 自动编译同步 15 份客户端模块（6 份安全底座 + 5 份独立解耦 APNs 守卫 + 4 份可选 iCloud 私密转送双跳守卫）。
 
 > **安全红线**：本仓库仅存放脱敏模板与安全底座，严禁提交包含节点 IP、端口、UUID、密码或订阅 Token 的导出文件。
 
 <!-- AUTO-GEN:STATS:START -->
 | 工程指标 | 当前基线（确定性统计） |
 | :--- | :--- |
-| **验证通过 IR 规则总数** | `290` 条（严格语义校验 + 跨客户端方言门禁通过） |
-| **支持目标客户端** | `6` 端（共 `11` 份客户端模块 + `4` 份 Mihomo `.mrs` 二进制规则集） |
-| **上游规则分发模式** | `release_bundle` + `jsdelivr`（`20` 源保序预聚合为 `16` 个托管规则桶 `rulesets/*.list`，经 jsDelivr 零 GitHub Raw 并发） |
-| **离线回归断言总数** | `288` 组（`48` cases × `6` clients，`--mode stub`） |
+| **验证通过 IR 规则总数** | `325` 条（严格语义校验 + 跨客户端方言门禁通过） |
+| **支持目标客户端** | `6` 端（共 `15` 份客户端模块 + `5` 份 Mihomo `.mrs` 二进制规则集） |
+| **上游规则分发模式** | `release_bundle` + `jsdelivr`（`19` 源保序预聚合为 `15` 个托管规则桶 + `1` 份同源派生纯域名 DNS 表 `rulesets/*.list`，经 jsDelivr 零 GitHub Raw 并发） |
+| **离线回归断言总数** | `360` 组（`60` cases × `6` clients，`--mode stub`） |
 | **当前主订阅通道** | `release`（仓库 `shaoshibai/net-profiles`，由 `profile.yaml` 的 `repo.subscribe_ref` 控制） |
 <!-- AUTO-GEN:STATS:END -->
 
@@ -19,23 +19,28 @@
 <!-- AUTO-GEN:ARTIFACTS:START -->
 ### 1. 全端模块与远程配置索引
 
-> 当前主订阅通道：`release`（修改 `profile.yaml` 的 `repo.subscribe_ref` 并重跑 `render_readme.py` 即可统一切流）。独立 APNs 守卫默认指向主配置 `APNs`；挂载至第三方机场配置（无该策略组）时请按各端提示改为 `PROXY`。
+> 当前主订阅通道：`release`（修改 `profile.yaml` 的 `repo.subscribe_ref` 并重跑 `render_readme.py` 即可统一切流）。独立 APNs 守卫默认指向主配置 `APNs`；挂载至第三方机场配置（无该策略组）时请按各端提示改为 `PROXY`。iCloud 私密转送（`private-relay-guard`）为**可选启用模块**（仅 enable 双跳模式，未挂载时零副作用）。
 
 | 目标 / 客户端 | 产物文件与用途 | 规则数 | Raw 订阅链接 | 导入顺序与兼容提示 |
 | :--- | :--- | :---: | :--- | :--- |
-| **塔台 / Subconverter 主模板** | `subconverter/tower-main.ini`<br>5 级分流主模板（含独立 `APNs` fallback 组，上游模式 `release_bundle` / `jsdelivr`） | `276` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/subconverter/tower-main.ini`<br>CDN: `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/subconverter/tower-main.ini` | 供塔台 / Subconverter 拉取导出各端完整主配置 |
+| **塔台 / Subconverter 主模板** | `subconverter/tower-main.ini`<br>5 级分流主模板（含独立 `APNs` fallback 组，上游模式 `release_bundle` / `jsdelivr`） | `303` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/subconverter/tower-main.ini`<br>CDN: `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/subconverter/tower-main.ini` | 供塔台 / Subconverter 拉取导出各端完整主配置 |
 | **单一 APNs 纯规则源** | `rules/apns.list`<br>全端复用无策略名纯规则源（域名 + 5 段 Push CIDR） | `7` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/rules/apns.list` | 可独立作为 rule-set 引用；5223 补漏由各端 apns-guard 注入 |
+| **iCloud 私密转送纯规则源** | `rulesets/private-relay.list`<br>可选双跳启用无策略名纯规则源（1 地区探测域 + 6 中继端点，仅 enable） | `7` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/rulesets/private-relay.list`<br>CDN: `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/private-relay.list` | 可选独立挂载（如 Mihomo / 第三方 rule-set），指向 `🇺🇸 美国节点` 等海外组启用双跳；严禁对 mask* 写 REJECT |
 | **Egern** | `modules/egern/security-base.yaml`<br>安全底座（DNS / 防白屏 / MITM 排除） | DNS/配置 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/egern/security-base.yaml` | 先挂安全底座再挂 APNs 守卫；界面开启 IPv6 / 拦截 QUIC / 包含所有网络与 APNs；第三方机场在 compat_arguments 改 APNS_POLICY |
 | **Egern** | `modules/egern/apns-guard.yaml`<br>APNs 守卫（置顶 + 5223 补漏 + compat_arguments） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/egern/apns-guard.yaml` | 挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名 |
+| **Egern** | `modules/egern/private-relay-guard.yaml`<br>可选：iCloud 私密转送双跳守卫（UDP:443 拒连回退 + compat_arguments） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/egern/private-relay-guard.yaml` | 可选双跳启用模块（未挂载零副作用），默认指向 `🇺🇸 美国节点`；内置 mask.icloud.com UDP:443 拒连回退 HTTP/2 |
 | **Mihomo（移动端/路由）** | `modules/mihomo/security-override.yaml`<br>安全底座（零泄露 DNS + 非 CN QUIC 拦截） | `1` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/mihomo/security-override.yaml` | 适用于支持 +rules 前置合并语法的覆写加载器；桌面端请改用 desktop-override.js |
 | **Mihomo（移动端/路由）** | `modules/mihomo/apns-guard.yaml`<br>APNs 守卫（+rules 前置 + 5223 补漏） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/mihomo/apns-guard.yaml` | 挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名 |
 | **Mihomo（Win/macOS）** | `modules/mihomo/desktop-override.js`<br>桌面全局扩展（DNS + APNs + QUIC + TUN 旁路 + 进程直连） | `21` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/mihomo/desktop-override.js` | Clash Verge Rev / Mihomo Party 全局扩展脚本（内置零泄露 DNS + APNs + QUIC 拦截 + 进程直连，自动回退 PROXY） |
 | **Stash** | `modules/stash/security-base.stoverride`<br>安全底座（DNS + 非 CN QUIC 拦截 + MITM 排除） | `1` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/stash/security-base.stoverride` | 兼容 Stash 3.x / 5.x；先挂安全底座再挂 APNs 守卫，独立挂载第三方机场时替换策略组名 |
 | **Stash** | `modules/stash/apns-guard.stoverride`<br>APNs 守卫（置顶 + 5223 补漏 + MITM 排除） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/stash/apns-guard.stoverride` | 挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名 |
+| **Stash** | `modules/stash/private-relay-guard.stoverride`<br>可选：iCloud 私密转送双跳守卫（仅 enable 模式） | `7` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/stash/private-relay-guard.stoverride` | 可选双跳启用模块（未挂载零副作用），默认指向 `🇺🇸 美国节点`；QUIC 回退依赖 security-base.stoverride |
 | **Surge** | `modules/surge/security-base.sgmodule`<br>安全底座（DNS / QUIC / 全网与 APNs 接管） | DNS/配置 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/surge/security-base.sgmodule` | 支持 #!arguments 界面修改 APNS_POLICY；严禁在 [SSID Setting] 中将 suspend = true 与 include-all-networks = true 混用 |
 | **Surge** | `modules/surge/apns-guard.sgmodule`<br>APNs 守卫（#!arguments + 5223 补漏） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/surge/apns-guard.sgmodule` | 挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名 |
+| **Surge** | `modules/surge/private-relay-guard.sgmodule`<br>可选：iCloud 私密转送双跳守卫（#!arguments 参数化） | `7` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/surge/private-relay-guard.sgmodule` | 可选双跳启用模块（未挂载零副作用），默认指向 `🇺🇸 美国节点`；QUIC 回退依赖 block-quic = all-proxy |
 | **Shadowrocket** | `modules/shadowrocket/security-base.module`<br>安全底座（DNS / QUIC / 隧道参数与防白屏） | DNS/配置 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/shadowrocket/security-base.module` | 需同步在 App「设置 → 隧道」手动开启：包括所有网络 / 包括 APNs / 强制路由（关闭本地网络与蜂窝服务） |
 | **Shadowrocket** | `modules/shadowrocket/apns-guard.module`<br>APNs 守卫（置顶 + 5223 补漏 + MITM 排除） | `8` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/shadowrocket/apns-guard.module` | 挂载在对应安全底座之后；独立挂第三方机场时按上方说明调整 APNs 策略名 |
+| **Shadowrocket** | `modules/shadowrocket/private-relay-guard.module`<br>可选：iCloud 私密转送双跳守卫（纯 DOMAIN 零 AND） | `7` 条 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/modules/shadowrocket/private-relay-guard.module` | 可选双跳启用模块（未挂载零副作用），默认指向 `🇺🇸 美国节点`；QUIC 回退依赖 block-quic = all-proxy |
 
 ### 2. Mihomo `.mrs` 二进制规则集索引
 
@@ -47,31 +52,32 @@
 | `mrs/apns-ipcidr.mrs` | `ipcidr` | `5` 条 | 指向 `APNs`，务必搭配 `no-resolve`；残余 `AND` 规则由守卫模块承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/apns-ipcidr.mrs` |
 | `mrs/security-direct-domain.mrs` | `domain` | `69` 条 | 指向 `🎯 全球直连`（银行/政务/一键登录/高敏直连域） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/security-direct-domain.mrs` |
 | `mrs/security-direct-ipcidr.mrs` | `ipcidr` | `11` 条 | 指向 `🎯 全球直连`，务必搭配 `no-resolve`；桌面进程规则由 `desktop-override.js` 承接 | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/security-direct-ipcidr.mrs` |
+| `mrs/private-relay-domain.mrs` | `domain` | `7` 条 | 可选：指向 `🇺🇸 美国节点` 启用 iCloud 私密转送双跳（不注入桌面覆写，严禁改写为 REJECT） | `https://raw.githubusercontent.com/shaoshibai/net-profiles/release/mrs/private-relay-domain.mrs` |
 
 ### 3. CI 预聚合上游规则桶索引（`rulesets/*.list`）
 
-> 为彻底消除 Egern 等客户端导入模板时并发直连 `raw.githubusercontent.com` 触发 429/503 频控，CI 在 `main` 发布及每日定时巡检中对全部 `20` 个外部上游源执行三层熔断校验（传输/HTML 污染、格式一致性、体量漂移、`no-resolve` 审计及 288 组等效性回归），严格保序清洗去重后原子托管为 `16` 个独立规则桶至 `release` 分支（当前 `profile.yaml` 配置：`mode=release_bundle`, `cdn=jsdelivr`）。
+> 为彻底消除 Egern 等客户端导入模板时并发直连 `raw.githubusercontent.com` 触发 429/503 频控，CI 在 `main` 发布及每日定时巡检中对全部 `19` 个外部上游源执行三层熔断校验（传输/HTML 污染、格式一致性、体量漂移、`no-resolve` 审计及 360 组等效性回归），严格保序清洗去重后原子托管为 `15` 个独立规则桶 + `1` 份同源派生纯域名 DNS 表至 `release` 分支（当前 `profile.yaml` 配置：`mode=release_bundle`, `cdn=jsdelivr`）。
 >
 > **Fork 首次发布说明**：Fork 用户修改 `profile.yaml` 并首次推送 `main` 后，GitHub Actions（`publish-release`）会自动建立 `release` 分支及全部 `rulesets/*.list`；在首次建立 `release` 分支前如需立即试用，可临时将 `profile.yaml` 中 `upstream` 设为 `mode: "direct"` + `cdn: "jsdelivr"` 过渡。
 
 | 规则桶文件 | 层级 | 目标策略组 | 合并上游源 | 托管下载链接（`release` 分支 / `jsdelivr`） |
 | :--- | :---: | :--- | :--- | :--- |
 | `rulesets/tier2-direct.list` | Tier 2 | `🎯 全球直连` | `non_ip/apple_cn.txt` + `non_ip/microsoft_cdn.txt` + `classical/steam@cn.list` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier2-direct.list` |
-| `rulesets/tier3-ai.list` | Tier 3 | `🤖 AI 服务` | `non_ip/apple_intelligence.txt` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-ai.list` |
 | `rulesets/tier3-youtube.list` | Tier 3 | `📹 YouTube` | `classical/youtube.list` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-youtube.list` |
 | `rulesets/tier3-tiktok.list` | Tier 3 | `🎵 TikTok` | `classical/tiktok.list` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-tiktok.list` |
 | `rulesets/tier3-netflix.list` | Tier 3 | `🎥 奈飞视频` | `classical/netflix.list` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-netflix.list` |
 | `rulesets/tier3-disney.list` | Tier 3 | `🐭 迪士尼+` | `classical/disney.list` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-disney.list` |
 | `rulesets/tier3-spotify.list` | Tier 3 | `🎧 Spotify` | `classical/spotify.list` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-spotify.list` |
-| `rulesets/tier3-proxy-onedrive.list` | Tier 3 | `🚀 节点选择` | `classical/onedrive.list` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-proxy-onedrive.list` |
+| `rulesets/tier3-proxy.list` | Tier 3 | `🚀 节点选择` | `classical/onedrive.list` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-proxy.list` |
 | `rulesets/tier3-steam.list` | Tier 3 | `🎮 Steam` | `classical/steam.list` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-steam.list` |
 | `rulesets/tier3-apple.list` | Tier 3 | `🍎 苹果服务` | `classical/apple.list` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-apple.list` |
 | `rulesets/tier3-microsoft.list` | Tier 3 | `Ⓜ 微软服务` | `non_ip/microsoft.txt` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-microsoft.list` |
 | `rulesets/tier3-telegram.list` | Tier 3 | `📲 电报消息` | `non_ip/telegram.txt` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-telegram.list` |
-| `rulesets/tier3-proxy-cdn-global.list` | Tier 3 | `🚀 节点选择` | `non_ip/cdn.txt` + `non_ip/global.txt` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier3-proxy-cdn-global.list` |
 | `rulesets/tier5-direct.list` | Tier 5 | `🎯 全球直连` | `non_ip/domestic.txt` + `non_ip/direct.txt` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier5-direct.list` |
+| `rulesets/tier5-proxy.list` | Tier 5 | `🚀 节点选择` | `non_ip/cdn.txt` + `non_ip/global.txt` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier5-proxy.list` |
 | `rulesets/tier5-apple.list` | Tier 5 | `🍎 苹果服务` | `ip/apple_services.txt` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier5-apple.list` |
 | `rulesets/tier5-telegram.list` | Tier 5 | `📲 电报消息` | `ip/telegram.txt` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier5-telegram.list` |
+| `rulesets/tier5-direct-dns.list` | Tier 5 | `cn_doh（Egern DNS）` | `derived:tier5-direct.list（纯 DOMAIN / DOMAIN-SUFFIX）` | `https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release/rulesets/tier5-direct-dns.list` |
 <!-- AUTO-GEN:ARTIFACTS:END -->
 
 ## 二、部署必核对清单

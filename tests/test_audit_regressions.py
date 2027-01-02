@@ -734,8 +734,10 @@ class Batch3And4ProfileInjectionAndCIPipelineTests(unittest.TestCase):
             for rel_yaml in (
                 "modules/egern/security-base.yaml",
                 "modules/egern/apns-guard.yaml",
+                "modules/egern/private-relay-guard.yaml",
                 "modules/stash/security-base.stoverride",
                 "modules/stash/apns-guard.stoverride",
+                "modules/stash/private-relay-guard.stoverride",
                 "modules/mihomo/security-override.yaml",
                 "modules/mihomo/apns-guard.yaml",
             ):
@@ -998,9 +1000,9 @@ class Batch3And4ProfileInjectionAndCIPipelineTests(unittest.TestCase):
 
 
 class UpstreamBundlingAndCDNTests(unittest.TestCase):
-    """CI 预聚合上游规则桶：288 组路由等效性、熔断防投毒零覆写、mode×cdn 矩阵与 CI 闭环断言。"""
+    """CI 预聚合上游规则桶：全量路由等效性、熔断防投毒零覆写、mode×cdn 矩阵与 CI 闭环断言。"""
 
-    def test_288_case_exact_probe_equivalence_between_20_raw_and_16_bundled(self) -> None:
+    def test_exact_probe_equivalence_and_pr2b_bundle_transforms(self) -> None:
         import bundle_upstreams
         from dialects import RUNTIME_CLIENTS
         from profile import load_profile
@@ -1011,14 +1013,19 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
             assemble_rules_from_tower_ini,
         )
         import test_routing
-        from upstream_plan import plan_upstream_buckets
+        from upstream_plan import (
+            APPLE_OTA_CDN_RULES,
+            DERIVED_DIRECT_DNS_FILENAME,
+            expected_bundled_ruleset_filenames,
+            plan_upstream_buckets,
+        )
 
         tmpl_text = (ROOT / "subconverter/tower-main.ini.tmpl").read_text(
             encoding="utf-8"
         )
         buckets = plan_upstream_buckets(tmpl_text)
-        self.assertEqual(len(buckets), 16)
-        self.assertEqual(sum(len(b.source_urls) for b in buckets), 20)
+        self.assertEqual(len(buckets), 15)
+        self.assertEqual(sum(len(b.source_urls) for b in buckets), 19)
 
         profile, diags = load_profile(ROOT / "profile.yaml", raise_on_error=True)
         self.assertEqual(diags, [])
@@ -1036,7 +1043,8 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
         )
         cases = cases_doc["cases"]
         clients = list(cases_doc.get("default_clients", RUNTIME_CLIENTS))
-        self.assertEqual(len(cases) * len(clients), 288)
+        expected_total = len(cases) * len(clients)
+        self.assertGreaterEqual(expected_total, 360)
 
         with tempfile.TemporaryDirectory() as tmp:
             bundle_dir = Path(tmp) / "rulesets"
@@ -1053,14 +1061,49 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
             self.assertEqual(ec, 0)
 
             produced_files = sorted(p.name for p in bundle_dir.glob("*.list"))
-            expected_files = sorted(b.filename for b in buckets)
+            expected_files = expected_bundled_ruleset_filenames(tmpl_text)
             self.assertEqual(produced_files, expected_files)
+            self.assertIn(DERIVED_DIRECT_DNS_FILENAME, produced_files)
             for fname in produced_files:
                 raw_bytes = (bundle_dir / fname).read_bytes()
                 self.assertGreater(len(raw_bytes), 0)
                 self.assertNotIn(b"\r", raw_bytes, f"{fname} 含非 LF 换行符")
 
-            # 1. CLI 全量 288 组黄金回归 PASS
+            # F-09: tier5-direct-dns.list 仅含纯 DOMAIN / DOMAIN-SUFFIX（零 PROCESS-NAME/KEYWORD/WILDCARD）
+            dns_lines = (bundle_dir / DERIVED_DIRECT_DNS_FILENAME).read_text(
+                encoding="utf-8"
+            ).splitlines()
+            self.assertTrue(len(dns_lines) > 0)
+            for line in dns_lines:
+                rtype = line.split(",", 1)[0]
+                self.assertIn(
+                    rtype,
+                    ("DOMAIN", "DOMAIN-SUFFIX"),
+                    f"{DERIVED_DIRECT_DNS_FILENAME} 混入非纯域名规则: {line}",
+                )
+            self.assertIn("DOMAIN-SUFFIX,updates.cdn-apple.com", dns_lines)
+
+            # F-07: 23 条 Apple OTA CDN 全部提级合入 tier2-direct.list，且已从 tier5-direct.list 清除
+            t2_lines = set(
+                (bundle_dir / "tier2-direct.list").read_text(encoding="utf-8").splitlines()
+            )
+            t5_direct_lines = set(
+                (bundle_dir / "tier5-direct.list").read_text(encoding="utf-8").splitlines()
+            )
+            for ota_rule in APPLE_OTA_CDN_RULES:
+                self.assertIn(ota_rule, t2_lines)
+                self.assertNotIn(ota_rule, t5_direct_lines)
+
+            # F-06: tier5-proxy.list 剥离混用单标签 TLD（hk/fm/ai），明确保留纯海外 ccTLD（jp/uk）
+            t5_proxy_lines = set(
+                (bundle_dir / "tier5-proxy.list").read_text(encoding="utf-8").splitlines()
+            )
+            for stripped in ("DOMAIN-SUFFIX,hk", "DOMAIN-SUFFIX,fm", "DOMAIN-SUFFIX,ai"):
+                self.assertNotIn(stripped, t5_proxy_lines)
+            for preserved in ("DOMAIN-SUFFIX,jp", "DOMAIN-SUFFIX,uk"):
+                self.assertIn(preserved, t5_proxy_lines)
+
+            # 1. CLI 全量黄金回归 PASS（bundle 模式）
             cli_ec = test_routing.main(
                 [
                     "--cases",
@@ -1073,7 +1116,7 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
             )
             self.assertEqual(cli_ec, 0)
 
-            # 2. 逐探针严格比对 20 源原始流 vs 16 桶聚合流（含实际落盘 tower-main.ini）
+            # 2. 逐探针严格比对 19 源原始流 vs 15 桶聚合流（含实际落盘 tower-main.ini）
             checked = 0
             key_probes_verified: set[str] = set()
             for client in clients:
@@ -1105,25 +1148,42 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
                     )
                     r_raw = sim_raw.match(req)
                     r_bun = sim_bundle.match(req)
-                    self.assertEqual(
-                        (r_bun.policy, r_bun.tier, r_bun.dns_resolved),
-                        (r_raw.policy, r_raw.tier, r_raw.dns_resolved),
-                        f"等效性偏移 client={client} case={case['name']}: "
-                        f"raw={(r_raw.policy, r_raw.tier, r_raw.dns_resolved)} vs "
-                        f"bundle={(r_bun.policy, r_bun.tier, r_bun.dns_resolved)}",
-                    )
+                    if "expect_by_mode" in case:
+                        # 构建期 TLD 剥离有意改变 01.ai 去向：raw 命中 global.txt (.ai) 走代理，bundle 落入 GEOIP,CN 直连
+                        self.assertEqual(r_raw.policy, profile.policy("proxy"))
+                        self.assertEqual(r_bun.policy, profile.policy("direct"))
+                        self.assertTrue(r_bun.dns_resolved)
+                        assert r_bun.matched_rule is not None
+                        self.assertEqual(r_bun.matched_rule.rule_type, RuleType.GEOIP)
+                    else:
+                        self.assertEqual(
+                            (r_bun.policy, r_bun.tier, r_bun.dns_resolved),
+                            (r_raw.policy, r_raw.tier, r_raw.dns_resolved),
+                            f"等效性偏移 client={client} case={case['name']}: "
+                            f"raw={(r_raw.policy, r_raw.tier, r_raw.dns_resolved)} vs "
+                            f"bundle={(r_bun.policy, r_bun.tier, r_bun.dns_resolved)}",
+                        )
                     checked += 1
                     if req.host in (
                         "www.fast.com",
                         "cdn-assets.azureedge.net",
                         "copilot.github.com",
                         "connectivitycheck.gstatic.com",
+                        "gspe1-ssl.ls.apple.com",
+                        "updates.cdn-apple.com",
+                        "iosapps.itunes.apple.com",
+                        "jd.hk",
+                        "douban.fm",
+                        "local.adguard.org",
+                        "01.ai",
+                        "example.jp",
+                        "shop.uk",
                     ):
                         key_probes_verified.add(req.host)
                     if req.dst_ip == "fe80::1":
                         key_probes_verified.add("fe80::1")
 
-            self.assertEqual(checked, 288)
+            self.assertEqual(checked, expected_total)
             self.assertEqual(
                 key_probes_verified,
                 {
@@ -1132,6 +1192,15 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
                     "copilot.github.com",
                     "connectivitycheck.gstatic.com",
                     "fe80::1",
+                    "gspe1-ssl.ls.apple.com",
+                    "updates.cdn-apple.com",
+                    "iosapps.itunes.apple.com",
+                    "jd.hk",
+                    "douban.fm",
+                    "local.adguard.org",
+                    "01.ai",
+                    "example.jp",
+                    "shop.uk",
                 },
             )
 
@@ -1460,10 +1529,10 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
             self.assertEqual(r_diags, [])
 
             expected_matrix = {
-                ("release_bundle", "jsdelivr"): (16, 0, 16, 0),
-                ("release_bundle", "raw"): (16, 16, 0, 0),
-                ("direct", "jsdelivr"): (20, 0, 9, 11),
-                ("direct", "raw"): (20, 9, 0, 11),
+                ("release_bundle", "jsdelivr"): (15, 0, 15, 0),
+                ("release_bundle", "raw"): (15, 15, 0, 0),
+                ("direct", "jsdelivr"): (19, 0, 9, 10),
+                ("direct", "raw"): (19, 9, 0, 10),
             }
             for (mode, cdn), (exp_ext, exp_raw, exp_jsd, exp_skk) in expected_matrix.items():
                 rewritten, _ = rewrite_tower_upstreams(
@@ -1506,6 +1575,15 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
             )
             self.assertNotIn("@release/", dist_ini)
 
+            dist_egern = (dist_dir / "modules/egern/security-base.yaml").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn(
+                "https://cdn.jsdelivr.net/gh/shaoshibai/net-profiles@release-canary/rulesets/tier5-direct-dns.list",
+                dist_egern,
+            )
+            self.assertNotIn("ruleset.skk.moe", dist_egern)
+
             ec_u = bundle_upstreams.main(
                 [
                     "--tmpl",
@@ -1525,11 +1603,20 @@ class UpstreamBundlingAndCDNTests(unittest.TestCase):
             bundled_entries = [
                 a for a in manifest["artifacts"] if a["category"] == "bundled_ruleset"
             ]
+            # 15 个预聚合上游桶 + 1 份同源派生 tier5-direct-dns.list = 16
             self.assertEqual(len(bundled_entries), 16)
             for item in bundled_entries:
                 self.assertGreater(item["rule_count"], 0)
                 self.assertGreater(item["bytes"], 0)
                 self.assertTrue(item.get("sources"))
+            # 静态独立规则集 rulesets/private-relay.list 不得被 bundle_upstreams 清理，且 category 为 ruleset
+            pr_entries = [
+                a for a in manifest["artifacts"] if a["path"] == "rulesets/private-relay.list"
+            ]
+            self.assertEqual(len(pr_entries), 1)
+            self.assertEqual(pr_entries[0]["category"], "ruleset")
+            self.assertEqual(pr_entries[0]["rule_count"], 7)
+            self.assertTrue((dist_dir / "rulesets/private-relay.list").is_file())
             self.assertFalse(
                 any(".bundle-meta.json" in a["path"] for a in manifest["artifacts"])
             )
@@ -2032,6 +2119,186 @@ class UpstreamResilienceAndMirrorFallbackTests(unittest.TestCase):
             srv.shutdown()
             t.join(timeout=2)
             srv.server_close()
+
+
+class PR2bStructuralInvariantsTests(unittest.TestCase):
+    """PR-2b 确定性结构修复门禁：F-09 Egern DNS 去硬编码、F-02 Private Relay 双层启用守卫、F-06 TLD 清理、F-07 Apple OTA 提级。"""
+
+    def test_egern_dns_no_third_party_skk_and_points_to_derived_pure_domain_list(self) -> None:
+        sec_src = (ROOT / "source/security-source.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("egern_domestic_ruleset", sec_src)
+        self.assertNotIn("ruleset.skk.moe", sec_src)
+
+        egern_text = (ROOT / "modules/egern/security-base.yaml").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("ruleset.skk.moe", egern_text)
+        egern_doc = yaml.safe_load(egern_text)
+        rule_sets = [
+            e["proxy_rule_set"]
+            for e in egern_doc["dns"]["forward"]
+            if "proxy_rule_set" in e
+        ]
+        self.assertEqual(len(rule_sets), 1)
+        self.assertEqual(rule_sets[0]["value"], "cn_doh")
+        self.assertTrue(
+            rule_sets[0]["match"].endswith("@release/rulesets/tier5-direct-dns.list"),
+            f"Egern DNS proxy_rule_set 应指向 @release/rulesets/tier5-direct-dns.list，实际: {rule_sets[0]['match']}",
+        )
+
+    def test_private_relay_dual_layer_artifacts_enable_only_and_desktop_excluded(self) -> None:
+        from build_modules import build_mrs_rule_sets, compile_pipeline
+        from dialects import bucket_rules_for_mrs
+
+        expected_domains = (
+            "gspe1-ssl.ls.apple.com",
+            "mask.icloud.com",
+            "mask-h2.icloud.com",
+            "mask-api.icloud.com",
+            "mask.apple-dns.net",
+            "mask-t.apple-dns.net",
+            "oblivious.icloud.com",
+        )
+
+        # 1. 主模板与产物彻底移除 apple_intelligence.txt，绝不把 gspe1-ssl.ls.apple.com 放入 AI 组
+        for rel_ini in ("subconverter/tower-main.ini.tmpl", "subconverter/tower-main.ini"):
+            txt = (ROOT / rel_ini).read_text(encoding="utf-8")
+            self.assertNotIn("apple_intelligence.txt", txt)
+            self.assertNotIn("gspe1-ssl.ls.apple.com", txt)
+            for ai_dom in (
+                "[]DOMAIN,cp4.cloudflare.com",
+                "[]DOMAIN,apple-relay.apple.com",
+                "[]DOMAIN,apple-relay.cloudflare.com",
+                "[]DOMAIN,apple-relay.fastly-edge.com",
+            ):
+                self.assertIn(ai_dom, txt)
+
+        # 2. 纯规则源 rulesets/private-relay.list（7 条无策略名 DOMAIN，严禁 REJECT）
+        pr_list_lines = [
+            l.strip()
+            for l in (ROOT / "rulesets/private-relay.list")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if l.strip() and not l.strip().startswith("#")
+        ]
+        self.assertEqual(pr_list_lines, [f"DOMAIN,{d}" for d in expected_domains])
+        self.assertFalse(any("REJECT" in l for l in pr_list_lines))
+
+        # 3. Egern private-relay-guard.yaml：含 compat_arguments + 顶部 mask.icloud.com UDP:443 拒连回退 + 7 条 domain（零域名级 REJECT）
+        egern_pr = yaml.safe_load(
+            (ROOT / "modules/egern/private-relay-guard.yaml").read_text(encoding="utf-8")
+        )
+        self.assertIn("PRIVATE_RELAY_POLICY", egern_pr["compat_arguments"])
+        rules = egern_pr["rules"]
+        self.assertEqual(len(rules), 8)
+        first = rules[0]
+        self.assertIn("and", first)
+        self.assertEqual(first["and"]["policy"], "REJECT")
+        self.assertEqual(
+            first["and"]["match"],
+            [
+                {"domain": {"match": "mask.icloud.com"}},
+                {"protocol": {"match": "udp"}},
+                {"dest_port": {"match": "443"}},
+            ],
+        )
+        domain_rules = rules[1:]
+        self.assertEqual(
+            [r["domain"]["match"] for r in domain_rules], list(expected_domains)
+        )
+        for r in domain_rules:
+            self.assertEqual(r["domain"]["policy"], "{{{PRIVATE_RELAY_POLICY}}}")
+            self.assertNotEqual(r["domain"]["policy"], "REJECT")
+
+        # 4. Surge / Stash / Shadowrocket 三个可选模块均含 7 条纯 DOMAIN（零域名级 REJECT，Shadowrocket 严禁含 AND）
+        surge_txt = (ROOT / "modules/surge/private-relay-guard.sgmodule").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("#!arguments=PRIVATE_RELAY_POLICY:", surge_txt)
+        surge_rules = [
+            l.strip()
+            for l in surge_txt.splitlines()
+            if l.strip().startswith("DOMAIN,")
+        ]
+        self.assertEqual(
+            surge_rules,
+            [f"DOMAIN,{d},{{{{{{PRIVATE_RELAY_POLICY}}}}}}" for d in expected_domains],
+        )
+
+        stash_doc = yaml.safe_load(
+            (ROOT / "modules/stash/private-relay-guard.stoverride").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(len(stash_doc["rules"]), 7)
+        for dom, rule in zip(expected_domains, stash_doc["rules"]):
+            self.assertTrue(rule.startswith(f"DOMAIN,{dom},"))
+            self.assertNotIn("REJECT", rule)
+
+        sr_txt = (ROOT / "modules/shadowrocket/private-relay-guard.module").read_text(
+            encoding="utf-8"
+        )
+        sr_rule_lines = [
+            l.strip()
+            for l in sr_txt.splitlines()
+            if l.strip() and not l.strip().startswith("#") and l.strip() != "[Rule]"
+        ]
+        self.assertEqual(len(sr_rule_lines), 7)
+        for dom, line in zip(expected_domains, sr_rule_lines):
+            self.assertTrue(line.startswith(f"DOMAIN,{dom},"))
+            self.assertFalse(line.startswith("AND,"), "Shadowrocket 严禁写入 AND 规则")
+            self.assertNotIn("REJECT", line)
+
+        # 5. 严禁把 private-relay 注入桌面通用覆写 desktop-override.js，且无无人使用的 block 模块
+        desktop_js = (ROOT / "modules/mihomo/desktop-override.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("mask.icloud.com", desktop_js)
+        self.assertNotIn("gspe1-ssl.ls.apple.com", desktop_js)
+        self.assertNotIn("private-relay", desktop_js)
+        self.assertEqual(list((ROOT / "modules").rglob("*private-relay-block*")), [])
+
+        # 6. Mihomo .mrs 分桶包含 private-relay (7 条 domain，0 ipcidr)
+        res = compile_pipeline()
+        mrs_sets = build_mrs_rule_sets(res)
+        self.assertIn("private-relay", mrs_sets)
+        pr_bucket = bucket_rules_for_mrs(mrs_sets["private-relay"])
+        self.assertEqual(pr_bucket.domain, tuple(sorted(expected_domains)))
+        self.assertEqual(pr_bucket.ipcidr, ())
+
+    def test_private_relay_negative_reject_policy_blocked_and_apns_frozen(self) -> None:
+        from build_modules import load_private_relay_ir
+        from profile import load_profile
+
+        prof, _ = load_profile(ROOT / "profile.yaml", raise_on_error=True)
+        assert prof is not None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_src = Path(tmp) / "private-relay.yaml"
+            bad_src.write_text(
+                'default_policy_key: "region_us"\n'
+                "reject_domains:\n"
+                '  - "mask.icloud.com"\n'
+                "region_probe:\n"
+                '  - "gspe1-ssl.ls.apple.com"\n'
+                "relay_endpoints:\n"
+                '  - "mask.icloud.com"\n',
+                encoding="utf-8",
+            )
+            _, _, _, diags = load_private_relay_ir(bad_src, profile=prof, root=Path(tmp))
+            self.assertTrue(
+                any(d.code == "E007_INVARIANT" for d in diags),
+                "非法 reject_domains 未触发 E007_INVARIANT 阻断",
+            )
+
+        # APNs 冻结区 7 条纯规则零破坏校验
+        apns_lines = [
+            l.strip()
+            for l in (ROOT / "rules/apns.list").read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.strip().startswith("#")
+        ]
+        self.assertEqual(len(apns_lines), 7)
+        self.assertFalse(any("443" in l for l in apns_lines))
 
 
 if __name__ == "__main__":

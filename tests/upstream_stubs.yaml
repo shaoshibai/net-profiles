@@ -1,13 +1,14 @@
-# 离线确定性外部规则集 Stub（覆盖 subconverter/tower-main.ini 全部 20 个远程 ruleset= URL）
+# 离线确定性外部规则集 Stub（覆盖 subconverter/tower-main.ini.tmpl 全部 19 个远程 ruleset= URL）
 # 用途：供 scripts/router_sim.py --mode stub 与 CI 秒级离线回归测试使用，不触发网络请求。
 
 sources:
   # ==================== 第 2 级：国内专属 CDN 直连 ====================
   "https://ruleset.skk.moe/Clash/non_ip/apple_cn.txt":
-    - "DOMAIN-SUFFIX,ls.apple.com"
+    - "DOMAIN-SUFFIX,apple.com.cn"
+    - "DOMAIN-SUFFIX,icloud.com.cn"
+    - "DOMAIN-SUFFIX,gspe19-cn-ssl.ls.apple.com"
     - "DOMAIN-SUFFIX,appstore.com"
     - "DOMAIN-SUFFIX,mzstatic.com"
-    - "DOMAIN,updates.cdn-apple.com"
 
   "https://ruleset.skk.moe/Clash/non_ip/microsoft_cdn.txt":
     - "DOMAIN-SUFFIX,windowsupdate.com"
@@ -19,12 +20,7 @@ sources:
     - "DOMAIN-SUFFIX,dl.steam.ksyna.com"
     - "DOMAIN-SUFFIX,steamcontent.com"
 
-  # ==================== 第 3 级：AI / 流媒体 / 专项服务 / 海外 CDN ====================
-  "https://ruleset.skk.moe/Clash/non_ip/apple_intelligence.txt":
-    - "DOMAIN,apple-relay.apple.com"
-    - "DOMAIN,apple-relay.cloudflare.com"
-    - "DOMAIN,guzzoni.apple.com"
-
+  # ==================== 第 3 级：流媒体 / 专项服务 ====================
   "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/youtube.list":
     - "DOMAIN-SUFFIX,youtube.com"
     - "DOMAIN-SUFFIX,youtu.be"
@@ -79,6 +75,27 @@ sources:
     - "DOMAIN-SUFFIX,telegram.org"
     - "DOMAIN-SUFFIX,tdesktop.com"
 
+  # ==================== 第 5 级：国内常规直连、泛化全球代理与专项 IP ====================
+  "https://ruleset.skk.moe/Clash/non_ip/domestic.txt":
+    - "DOMAIN-SUFFIX,qq.com"
+    - "DOMAIN-SUFFIX,baidu.com"
+    - "DOMAIN-SUFFIX,taobao.com"
+    - "DOMAIN-SUFFIX,jd.com"
+    - "DOMAIN-SUFFIX,jd.hk"
+    - "DOMAIN-SUFFIX,douban.fm"
+    - "DOMAIN-SUFFIX,iqiyi.com"
+    - "DOMAIN-SUFFIX,iosapps.itunes.apple.com"
+    - "DOMAIN-SUFFIX,updates.cdn-apple.com"
+    - "DOMAIN-WILDCARD,qhimgs?.com"
+
+  "https://ruleset.skk.moe/Clash/non_ip/direct.txt":
+    - "DOMAIN-SUFFIX,163.com"
+    - "DOMAIN-SUFFIX,mi.com"
+    - "DOMAIN,local.adguard.org"
+    - "DOMAIN-SUFFIX,classix-unlimited.co.uk"
+    - "DOMAIN-KEYWORD,elsevier"
+    - "PROCESS-NAME,LocalSend"
+
   "https://ruleset.skk.moe/Clash/non_ip/cdn.txt":
     - "DOMAIN-SUFFIX,cloudflareinsights.com"
     - "DOMAIN-SUFFIX,cdnjs.cloudflare.com"
@@ -87,18 +104,11 @@ sources:
     - "DOMAIN-SUFFIX,nytimes.com"
     - "DOMAIN-SUFFIX,bbc.co.uk"
     - "DOMAIN-SUFFIX,stackoverflow.com"
-
-  # ==================== 第 5 级：国内常规直连与专项 IP ====================
-  "https://ruleset.skk.moe/Clash/non_ip/domestic.txt":
-    - "DOMAIN-SUFFIX,qq.com"
-    - "DOMAIN-SUFFIX,baidu.com"
-    - "DOMAIN-SUFFIX,taobao.com"
-    - "DOMAIN-SUFFIX,jd.com"
-    - "DOMAIN-SUFFIX,iqiyi.com"
-
-  "https://ruleset.skk.moe/Clash/non_ip/direct.txt":
-    - "DOMAIN-SUFFIX,163.com"
-    - "DOMAIN-SUFFIX,mi.com"
+    - "DOMAIN-SUFFIX,hk"
+    - "DOMAIN-SUFFIX,fm"
+    - "DOMAIN-SUFFIX,ai"
+    - "DOMAIN-SUFFIX,jp"
+    - "DOMAIN-SUFFIX,uk"
 
   "https://ruleset.skk.moe/Clash/ip/apple_services.txt":
     - "IP-CIDR,17.0.0.0/8,no-resolve"
